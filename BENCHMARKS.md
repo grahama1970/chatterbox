@@ -7,14 +7,19 @@ command that made it. Self-authored tests are not proof; a live run through :801
 
 | Gate | Measurement | Pass bar | Status 2026-12-05 | Receipt |
 |---|---|---|---|---|
-| G-B first audio | `python3 /tmp/chatterbox-probes/sent.py` style probe: one /synthesize per sentence, embry voice, 3+ runs per length, host load avg recorded | First audio **< 700 ms on >= 9 of 10 runs** for an opening sentence of **<= 5 words**, at host load avg **< 30**; and every later sentence flushed per sentence at **>= real-time rate** (audio seconds delivered per wall second >= 1) | NOT MET. Load 24: 2 words 426-634 ms (met), 5 words 824-894 ms (missed), 11 words 1177-1346, 20 words 1935-2147 | NEXT.md lines "332b PROBE" and "332b REPEAT" |
+| G-B first audio | `python3 /tmp/chatterbox-probes/sent.py` style probe: one /synthesize per sentence, embry voice, 3+ runs per length, host load avg recorded | First audio **< 700 ms on >= 9 of 10 runs** for an opening sentence of **<= 5 words**, at host load avg **< 30**; and every later sentence flushed per sentence at **>= real-time rate** (audio seconds delivered per wall second >= 1) | NOT MET (close). Rev2, load 22, 3 runs each: 3 words 419-512 ms (3/3), **5 words 678 / 802 / 823 ms (1/3 under 700)**, 7 words 854-937 ms. Generation is ~0.36x audio length; ~110 ms of post-processing (save + metrics) sits AFTER the render on the same path. | /mnt/storage12tb/skills/chatterbox-speak/outputs/duplex-gb-2026-12-05.jsonl |
 | G-A barge-in | Play a rendered turn through the test player, speak over it; timestamp = mic speech onset -> player output silent | **< 200 ms on >= 18 of 20 trials** | NOT BUILT. Server only sets a flag; no listening player exists | NEXT.md "BARGE-IN SOURCE READ" |
 | G-C backchannel | Blind A/B/C page, "mm-hmm" mixed at detected pauses vs mid-speech vs none; owner labels | Owner labels the pause version **natural on >= 5 of 6** clips and the mid-speech control **intrusive on >= 5 of 6** | PARTIAL. 1 clip, 3/3 correct (X=A natural, Y=C none, Z=B intrusive) | outputs/token-train/tag_rows/votes.jsonl 2026-12-02 11:37 |
 
 ## Known limits of the current numbers
 
-- G-B floor is voice conditioning, not generation: `latency_events` on a cache hit shows
-  `voice_conditioning_ready` at 684.6 ms of 778.6 ms total (load 60); ~425 ms at load 24.
+- REV2 CORRECTION (2026-12-05; supersedes the r1 line "floor is voice conditioning"): the `voice_conditioning_ready`
+  event is emitted AFTER `backend.synthesize` returns (server.py: the event sits inside `with render_lock:` right after
+  the synthesize call), so it measures the WHOLE render, not the conditioning step. There is no conditioning floor on a
+  cache hit. The time is generation, which scales with audio length (rtf ~0.36): gen_s 0.37-0.45 for 1.0-1.2 s of audio,
+  0.63-0.77 for 1.8-2.5 s. Source: origin/main server.py, read 2026-12-05.
+- Post-render work on the first-audio path: audio_saved ~16 ms, audio_metrics_ready ~50 ms (ffprobe) after generation.
+- One global `render_lock` wraps every render, so a concurrent lane's render adds its full generation time to ours.
 - `/synthesize-batch-stream` is not incremental: first byte 3153-5401 ms for a 20-word line (3 runs).
 - Absolute times depend on host load from other lanes; always record `uptime` with the run.
 
