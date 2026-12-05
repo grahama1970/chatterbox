@@ -26,8 +26,24 @@ command that made it. Self-authored tests are not proof; a live run through :801
 ## Provisional bars (not research-grounded)
 
 The 700 ms, 200 ms and real-time-rate figures were chosen by the seat from practice, not from literature.
-Ground them with `$brave-search` (conversational-turn latency and interruption-response studies) before any
-gate is declared failed on a near miss. If research moves a bar, the owner amends this file (revision noted).
+
+### Research grounding (rev3, 2026-12-05, one `$brave-search` web pass, free key; titles and snippets read, papers NOT read in full)
+- Human turn transitions: modal gap ~200 ms; 70-82% of transitions are under 500 ms (Heldner & Edlund 2010, via
+  PMC4464110). Stivers et al. 2009: ~200 ms across ten languages (via mdflow.cz and zylos.ai summaries).
+- G-B 700 ms: LENIENT against the human figure, comparable to the silence threshold spoken dialogue systems commonly
+  use for end-of-turn (700-1000 ms; Skantze, Computer Speech & Language 67, 2021, via researchgate snippet).
+  It measures request -> first audio only. End-of-turn detection (silence wait, typically 300-500 ms in hosted
+  systems; arXiv 2610.12802) sits BEFORE the request and is outside this bar, so the user-perceived gap is larger
+  than 700 ms. Kept as is: it is a floor for the render path, not a claim of human-like timing.
+- G-A 200 ms: SUPPORTED. Sources agree TTS should stop within ~200 ms of the user starting to speak (theneuralbase
+  barge-in article; medium.com barge-in article: 200-300 ms of overlap "feels broken"). Interrupt detection is a
+  separate budget from TTS stop; this bar measures mic onset -> silence, which covers both.
+- G-C placement: CONSISTENT. Backchannels are evaluated at a ~200 ms short pause mid-speech (arXiv 2610.11015,
+  a voice-user-simulator rule set), and are more likely during the speaker's pauses (ResearchGate 221487250).
+  Our detector uses pauses >= 250 ms. Frequency guidance from the same rule set: about 1 backchannel per 4-6
+  sentences, none right after the user has spoken or backchanneled, none on a question. The G-C bar measures
+  placement by ear only; frequency is NOT yet gated.
+Bars are unchanged. A bar changes only by the owner amending this file (revision noted).
 
 ## Drift check (every scheduled review)
 
