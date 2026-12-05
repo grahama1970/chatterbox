@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -3696,6 +3697,141 @@ def synthesize_batch_stream(request: SynthesisBatchRequest) -> StreamingResponse
             "X-Render-Plan-Digest": plan["render_plan_digest"],
             "X-Batch-Label": batch_label,
             "X-Stream-Id": stream_id,
+        },
+    )
+
+
+# SynthesisRequest.text caps a render unit at max_length=1200 (server.py:163) and
+# /synthesize-batch-stream additionally caps planned chunks at min(max_chars, 300)
+# (chunking.build_render_plan), so this route honours the same per-unit bound.
+SENTENCE_RENDER_MAX_CHARS = 300
+# Sentence-final marks: ASCII plus CJK fullwidth/ellipsis. English behaviour is the
+# original `(?<=[.!?])\s+`; CJK has no following space, hence `\s*`.
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|(?<=[。｡！？…‥．])\s*|\n+")
+# Clause breaks: comma/semicolon/colon plus their CJK forms, and dashes/brackets.
+CLAUSE_SPLIT_RE = re.compile(r"(?<=[,;:，、；：])\s*|(?<=[—–-])\s+|(?<=[)）])\s+")
+
+
+def split_sentence_render_units(text: str, max_chars: int) -> list[str]:
+    """Split one sentence into render units of at most max_chars characters.
+
+    Clause boundaries first, then spaces, then a hard cut (CJK runs have no
+    spaces). Nothing is dropped, so the units rejoin to the original text.
+    """
+    units: list[str] = []
+    for clause in (part.strip() for part in CLAUSE_SPLIT_RE.split(text)):
+        if not clause:
+            continue
+        if len(clause) <= max_chars:
+            units.append(clause)
+            continue
+        current = ""
+        for word in clause.split():
+            while len(word) > max_chars:
+                if current:
+                    units.append(current)
+                    current = ""
+                units.append(word[:max_chars])
+                word = word[max_chars:]
+            if current and len(current) + 1 + len(word) > max_chars:
+                units.append(current)
+                current = word
+            else:
+                current = f"{current} {word}" if current else word
+        if current:
+            units.append(current)
+    return units
+
+
+@app.post("/synthesize-sentence-stream")
+def synthesize_sentence_stream(request: SynthesisBatchRequest) -> StreamingResponse:
+    """Sentence-level PCM streaming: each sentence is rendered in order under
+    render_lock and yielded immediately; no WAV save, no ffprobe, no metrics."""
+    request.stream = True
+    batch_label = safe_label(request.label or f"stream-{uuid4().hex[:8]}")
+    stream_voice_delivery = voice_delivery_for_request(request)
+    try:
+        stream_backend, stream_backend_selection = select_voice_backend_for_request(
+            request.backend, emotion_knobs_from_delivery(stream_voice_delivery)
+        )
+        apply_tag_handling_backend(stream_voice_delivery, stream_backend.caps.backend_id)
+    except UnknownBackendError as exc:
+        raise HTTPException(status_code=422, detail={"reason": "unknown_backend", "detail": str(exc)}) from exc
+    except UnsupportedCapabilityError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"reason": str(exc), "backend": exc.backend_id, "capability": exc.capability},
+        ) from exc
+    # Everything below depends only on the request, so it runs before the response
+    # starts: a bad ref_audio or an unrenderable unit is a real 4xx, not 200+silence.
+    ref_audio = resolve_reference_audio(request.ref_audio or DEFAULT_REF_AUDIO)
+    # A sentence must carry a letter or digit: punctuation-only splits ("... ?!") would be rendered as speech.
+    sentences = [
+        s.strip()
+        for s in SENTENCE_SPLIT_RE.split(" ".join(request.answer_text.split()))
+        if s.strip() and re.search(r"[\w]", s, flags=re.UNICODE)
+    ]
+    unit_limit = min(request.max_chars, SENTENCE_RENDER_MAX_CHARS)
+    prepared: list[tuple[str, dict[str, float | int | bool]]] = []
+    for sentence in sentences:
+        # No unit handed to the renderer may exceed what SynthesisRequest accepts.
+        for part in split_sentence_render_units(sentence, unit_limit):
+            chunk_request = SynthesisRequest(
+                text=part,
+                ref_audio=request.ref_audio,
+                label=f"{batch_label}_s_{len(prepared) + 1:02d}",
+                repeat_group_id=request.repeat_group_id,
+                tone=request.tone,
+                pace=request.pace,
+                pause_strategy=request.pause_strategy,
+                voice_delivery=stream_voice_delivery,
+                backend=request.backend,
+                temperature=request.temperature,
+            )
+            try:
+                params = generation_params(chunk_request)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            prepared.append((part, params))
+
+    def stop_if_turn_controlled() -> bool:
+        return stream_turn_should_stop(request.turn_id)
+
+    def pcm_bytes(wav: Any) -> bytes:
+        import torch
+
+        clipped = torch.clamp(wav, -1.0, 1.0)
+        pcm = (clipped * 32767.0).to(torch.int16).contiguous()
+        return pcm.squeeze(0).cpu().numpy().tobytes()
+
+    use_knobs = stream_backend.caps.backend_id == "chatterbox_base_affect"
+    knobs = emotion_knobs_from_delivery(stream_voice_delivery)
+
+    def produce():
+        for part, params in prepared:
+            if stop_if_turn_controlled():
+                return
+            with render_lock:
+                if use_knobs:
+                    wav, _render_sr, _ = stream_backend.synthesize(
+                        text=part, ref_audio=ref_audio, knobs=knobs
+                    )
+                else:
+                    wav, _render_sr, _ = stream_backend.synthesize(
+                        text=part, ref_audio=ref_audio, params=params
+                    )
+            # Yield this unit's PCM before rendering the next one.
+            yield pcm_bytes(wav)
+
+    def iter_audio():
+        yield from produce()
+
+    return StreamingResponse(
+        iter_audio(),
+        media_type="audio/L16; rate=24000; channels=1",
+        headers={
+            "X-Batch-Label": batch_label,
+            "X-Backend-Selection": stream_backend_selection["id"],
         },
     )
 
