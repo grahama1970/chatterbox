@@ -12022,3 +12022,27 @@ t
        through both models; one blind A/B page on :8079 for preference and intelligibility (Graham's ear decides);
        machine numbers alongside for latency, VRAM and licence. Drop condition: Graham does not name a model.
        SIDE NOTE 2026-12-02: spyke voice registered (ray_porter.wav), landed 90b88d2d58, deepseek review PASS.
+
+333. [x] AUDIBLE EMOTION ON THE TURBO PATH (owner 2026-12-07). Turbo's text emotion tags ([angry],[happy],[sad]) are
+       inaudible (blind4, upstream #557); audible emotion needs tone, IndexTTS or the reference clip.
+       FOUND 2026-12-07: audible emotion already works locally, no pod - POST :8018/synthesize-emotion (base model,
+       exaggeration knob) with each voice's own reference clip. Measured on "That third failure is on the build, not on
+       you.": embry f0 median 190 -> 253 Hz, RMS 0.056 -> 0.108, duration 3.3 -> 4.3 s; jordan f0 173 -> 312 Hz,
+       RMS 0.110 -> 0.227, 3.8 -> 5.5 s (exaggeration 0.3 -> 1.8). Evidence:
+       outputs/emotion-receipts/probe-2026-12-07.json + clips/. Fix to build: expose --exaggeration on speak (routes to
+       /synthesize-emotion, receipt records it) and make turbo emotion tags FAIL CLOSED with the audible alternatives.
+       [x] LANDED 2026-12-07 ae883c1f45 (agent-skills). `speak --exaggeration N` renders through the base model
+       (/synthesize-emotion) with the voice's own reference and records emotion{route,exaggeration,cfg_weight,
+       temperature} in the receipt; a delivery emotion tag ([angry]/[happy]/[sad], vocabulary read from the
+       glossary) on turbo now exits 2 with both audible alternatives named; --exaggeration + --engine indextts is
+       refused (two knobs). Reviewer zai PASS (receipt reviewer-receipt-emotion-route.json, greenfield receipt with
+       its own requirement restatement). Tests: tests/test_emotion_route.py 10 passed. Verified from the primary
+       checkout after landing: plain text ok with exaggeration null; [angry] rc=2 (inaudible message); combo rc=2;
+       embry --exaggeration 1.7 ok 4.24 s; jordan 1.7 ok 6.0 s. Docs in SKILL.md. IndexTTS stays optional (item 334).
+
+334. [x] INDEXTTS REFERENCES FOR EMBRY AND JORDAN (owner 2026-12-07). Not needed to close 333: the base model's
+       exaggeration route already renders embry and jordan emotionally with their existing clips (/data/embry_ref.wav,
+       /work/voices/jordan_osmanski.wav), both inside the allowed roots. IndexTTS remains OPTIONAL and pod-only (there is
+       no local image; it last ran on a RunPod pod via an SSH tunnel to :9102, and INDEXTTS_SPEAKERS maps only
+       alex->/root/alex.wav). Closed as "not required"; reopen only if Graham wants IndexTTS's specific voice quality.
+
