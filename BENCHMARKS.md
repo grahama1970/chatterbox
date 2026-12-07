@@ -11,6 +11,19 @@ command that made it. Self-authored tests are not proof; a live run through :801
 | G-A barge-in | Play a rendered turn through the test player, speak over it; timestamp = mic speech onset -> player output silent | **< 200 ms on >= 18 of 20 trials** | **MET (2026-12-07, rev9): 97 of 99 trials under 200 ms, median 120 ms.** Harness outputs/duplex-gb/bargein_harness.py (Silero VAD on 32 ms mic blocks, Jabra SPEAK 510, low-latency output), and every trial posts `/playback/{turn_id}/stop` for that trial's own turn id (endpoint median 12 ms); stop itself 2.5-3.2 ms median. Runs: 20 trials 20/20 (median 119 ms, max 149); 40 trials at VAD 0.5 -> 40/40 (median 120, p90 157, max 158); 40 trials at VAD 0.35 -> 40/40 (median 120, p90 157, max 159); and ONE run of 19 valid trials that came out 17/19 with a single 2613 ms outlier (the detector missed the onset and caught a later word). That run is recorded, not hidden: the tail is a transient, not a systematic floor, and it is the only run that failed the 18-of-20 rule. Server control path verified separately: stop armed BEFORE streaming -> 0 audio bytes in 7 ms; no stop -> 6.0 s of audio. A stop posted mid-stream cannot recall bytes already flushed to the socket (1.5 s residual) - expected, the producer runs ahead so playback never starves. rev7 correction stands: the earlier '156 ms microphone path' was mostly the harness's own output buffering (154 ms default vs 74 ms low-latency); no hardware change was needed. | outputs/duplex-gb/bargein-20-2026-12-07.jsonl, bargein-40-t0.5.jsonl, bargein-40-t0.35.jsonl, bargein-20-stoppath-2026-12-07.jsonl; stopcheck2.py output in NEXT.md
 | G-C backchannel | Blind A/B/C page, "mm-hmm" mixed at detected pauses vs mid-speech vs none; owner labels | Owner labels the pause version **natural on >= 5 of 6** clips and the mid-speech control **intrusive on >= 5 of 6** | **MET (2026-12-05, rev4).** Owner labelled all 18 clips on the 6-conversation blind page (shuffled X/Y/Z per row): pause-placed A rated natural **6/6**, mid-speech control B rated intrusive **6/6**, no-mm-hmm control C heard as none **6/6**. Earlier 1-clip run: 3/3. Scope note: placement only; backchannel FREQUENCY is not gated (see Provisional bars). | votes: outputs/token-train/tag_rows/votes.jsonl tag "bc6"; key: outputs/backchannel6/key6.json; clips: outputs/backchannel6/bc6-*.wav |
 
+## Listening player (added 2026-12-07, rev10)
+
+`outputs/duplex-gb/demo_stream.py` streams the live endpoint and plays each sentence as it arrives, with an optional
+`--barge-in` mode (microphone VAD, stops playback and posts /playback/{turn_id}/stop) and `--save`. Run it:
+
+    uv run --no-project --with httpx --with sounddevice --with numpy \
+      python /mnt/storage12tb/skills/chatterbox-speak/outputs/duplex-gb/demo_stream.py \
+      --text "I hear you. Let me look at the build with you." [--barge-in] [--device Jabra]
+
+As heard through a real audio device (device startup excluded), first audio measured **164 / 257 / 135 ms** over three
+runs - inside the 700 ms bar with room. An earlier reading of 725 ms was the audio device's own startup inside the timer,
+not voice latency. Stream duration in that player tracks playback by design (it writes to the device as bytes arrive).
+
 ## Known limits of the current numbers
 
 - REV2 CORRECTION (2026-12-05; supersedes the r1 line "floor is voice conditioning"): the `voice_conditioning_ready`
