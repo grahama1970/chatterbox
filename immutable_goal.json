@@ -1,0 +1,11 @@
+{
+  "schema": "immutable_goal.v1",
+  "goal_id": "DUPLEX-TIMING-V1",
+  "owner": "Graham",
+  "spec": "docs/GOAL_DUPLEX_TIMING_V1.md",
+  "benchmarks": "BENCHMARKS.md",
+  "status": "complete",
+  "closed": "2026-12-07",
+  "gates": {"G-A": "MET rev9", "G-B": "MET rev8", "G-C": "MET rev4"},
+  "amendment_rule": "No new stages without a goal amendment by Graham."
+}
