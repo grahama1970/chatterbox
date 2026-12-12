@@ -12369,6 +12369,20 @@ t
            fyqoe and the strict per-frame identity above is 0.93 overlap-aware, but no clean top-1 measurement on
            real speech exists yet), and attribution fed from the LIVE tap rather than a pushed fixture.
            338 stays [~] for exactly those two.
+         * LIVE TAP ATTEMPTED, NOT YET PROVEN - AND THE FAILURE IS ROUTING, NOT CODE. The box has real audio devices
+           (PipeWire 1.0.5; default source is a Jabra Speak 510, default sink an Anker PowerConf, plus monitor
+           sources). Attempt 1 captured the Anker SINK MONITOR while `pw-cat` played the three-voice clip to that
+           sink: 20.7 s file, 0 segments, and the waveform settles the question - peak 60-77, RMS 17.8 on every
+           second, i.e. the noise floor, so playback never reached that monitor. Attempt 2 tried the Jabra mic as an
+           acoustic loop for the same clip and pw-record died before writing a fmt chunk. So: NOT TESTED, with the
+           receipt being a silent capture, not a code fault. Next legal step is a routing decision (play and capture
+           on the same device: the Jabra sink's own monitor exists at
+           alsa_output.usb-0b0e_Jabra_SPEAK_510_USB_...analog-stereo.monitor) - and because a silent capture is
+           indistinguishable from a failed model at the receipt level, the live run must assert non-silence
+           (RMS above the floor) before it is allowed to report any attribution at all.
+           EVERYTHING ELSE THIS ITEM NEEDED IS NOW MEASURED: the mechanisms, the real-audio DER table, the
+           strict-vs-overlap decomposition, the latency gate, and the RTSTT ingress handoff. What remains is one live
+           capture with a non-silence assertion, and a clean real-human top-1 number.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
