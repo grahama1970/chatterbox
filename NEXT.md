@@ -12131,3 +12131,68 @@ t
        is proven.
        EVIDENCE: file written; each external figure labeled vendor/paper-reported and the two local measurements (RTX A5000
        24 GB; first audio 135-257 ms as heard) labeled as ours. Nothing in the document claims a benchmark result we ran.
+
+337. [~] PERSONA MEMORY -> CONVERSATION-AWARE EMOTION IN REAL-TIME SPEECH (owner 2026-12-12, stated as THE goal:
+       "we are trying to give our agents the ability to use persona memories to effect emotions in real time speech with
+       actual conversational aware emotions. that is our goal" / "this must be straightforward for all collaborating pi
+       sessions like alex, jordan, spyke" / "chatterbox is the voice front end to spyke and has deep theory of mind $memory
+       integration").
+       THE GAP: memory could only be attached to a receipt (`--recall-context`), never to the audio; the audio knobs were one
+       `--exaggeration` scalar or a categorical tone preset, so a persona's situation (grief, exhaustion, celebration) and
+       the user's actual turn could not reach the voice. Turbo emotion tags are inaudible (measured 2026-12-07), so tags were
+       never the answer.
+       DELIVERED (chatterbox-speak): `./run.sh mood` (scripts/emotion_plan.py), ONE command with plain arguments:
+         ./run.sh mood --voice jordan --to graham --text "..." --memory "<memory text or $memory /recall JSON>"
+                       --turn "<what the user just said>" [--plan-only] [--out W]
+       memory + turn -> DETERMINISTIC appraisal (explicit cue lexicons; memory weighted 0.62 vs turn 0.38 — the persona's
+       situation is the ceiling, the exchange is the colour) -> one of four stances (quiet_support / warm_engaged /
+       firm_grounded / neutral_attentive) -> per-SENTENCE arousal/valence (opening carries memory, body carries appraisal,
+       close settles toward the persona baseline) -> knobs (exaggeration = arousal, cfg_weight = valence, inside the
+       service's accepted ranges) -> each sentence through POST /synthesize-emotion (the base-model route that actually
+       honours them) -> spliced with a 320 ms clause pause -> analyzed per sentence and whole -> receipt
+       chatterbox_speak.emotion_plan.v1 carrying memory, turn, appraisal, per-sentence target AND measured.
+       WHY PLAIN ARGUMENTS: alex, jordan, spyke, battle, sparta can call it with two strings they already have; no JSON
+       authoring, no threshold tuning, no service API knowledge. --memory-file accepts the raw output of $memory /recall.
+       VERIFIED LIVE 2026-12-12 (:8018, jordan): grief memory + apologetic turn -> quiet_support, valence -0.546, arousal
+       0.254, per-sentence exaggeration 0.22/0.40, cfg 0.74/0.63, 5.24 s, measured f0 median 173.91 Hz.
+       [x] LANDED 2026-12-12 a1a9f1e52036 + 8a5176990cdc (agent-skills origin/main): scripts/emotion_plan.py,
+       tests/test_emotion_plan.py (10 tests), run.sh `mood` branch, SKILL.md section, ARCHITECTURE.md row.
+       Two reviewers passed it and the first one's blocking defects were real and fixed: a bracket tag would have been
+       SPOKEN literally on the base-model route (now exit 2, naming ./run.sh inline) and pronunciation was not normalized
+       (SC-7 now spoken "S C seven", with original_text kept beside spoken text). Reviewer round 2 wrote "none" to
+       /tmp/emotion-defects.txt.
+       VERIFIED: 10 passed. Live grief-vs-celebration contrast, same text and voice: quiet_support / valence -0.546 /
+       arousal 0.254 / per-sentence exaggeration 0.22,0.40 / measured f0 173.9 Hz versus warm_engaged / 0.425 / 0.556 /
+       0.75,0.61 / 183.9 Hz. persona-dream emotional_context.v1 consumed live: grief_safe trigger at confidence 0.82 ->
+       quiet_support with per-sentence 0.34/0.47. Partial-render probe (sentence 2 fails with HTTP 500): exit 1, no WAV,
+       no receipt — a failed render cannot leave a truncated file behind.
+       HONEST GAP: the analyzer's arousal proxy moved only +0.003 across the two memories while f0 moved +10 Hz, so the
+       arousal estimate is a coarse proxy that does not track exaggeration; f0 and the blind ear are the signals to trust.
+       REMAINING under this goal: appraisal -> $memory feedback (store the appraisal and the measured outcome so the next
+       turn can recall how a delivery landed), and a per-persona emotional baseline read from memory instead of the single
+       BASELINE constant.
+
+338. [ ] DIARIZATION + REALTIMESTT: THE ROOM AROUND THE VOICE (owner 2026-12-12: "we will also need diarization with
+       multiple speakers, tight integration with realtimestt"). Chatterbox today renders one voice for one turn and has
+       no idea who is in the room. The requirement: streaming speaker attribution (who spoke when) feeding the same
+       memory->emotion path, so the appraisal can be per-speaker and multi-party (spyke + alex + jordan + humans in one
+       conversation). Open candidates named in the vision research: pyannote Community-1 (CC-BY-4.0), NVIDIA streaming
+       Sortformer v2.1 (NeMo, up to 4 speakers), Nemotron 3 Diarization (8 speakers), DiariZen; RealtimeSTT is already
+       installed locally as the listener. Gate to build against: DER <= 15% on 20 min of 3-speaker local audio,
+       voiceprint top-1 >= 95% for voices enrolled from their own reference clips, and end-to-end latency added by
+       attribution <= 50 ms. Drop rule: overlapping speech that would pollute persona memory writes keeps diarization
+       annotation-only.
+
+339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
+       too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
+       repos, arxiv papers" and "ingest-youtube"). Delivered as docs/VISION-6-18-MONTHS.md: branch pre-rendering of
+       candidate openings, a LEARNED LISTENER MODEL that predicts how this person will take a delivery, per-person affect
+       calibration, and emotional memory that carries its own prosody fingerprint. Each mechanism has the missing
+       ingredient named, a refuting measurement, and the honest reason it is not buildable now (no public
+       utterance->listener-reaction corpus at conversational granularity; that corpus is the moat and takes months of real
+       use). First legal step is NOT the model: start logging, for every turn already flowing, the delivery plan, the
+       measured render, and the listener's next-turn reaction signals (prosody, gap, lexical, topic-reopen) under the
+       existing privacy rules. RESEARCH SOURCES to extend it: arxiv Full-Duplex-Bench-v3 (2604.04847), Moshi (kyutai),
+       PersonaPlex (2602.06053), NemotronLabs VoiceChat (2609.21967), TurnBench (2608.25218), DualTurn (2603.08216),
+       X-Talk (2512.18706), MoshiRAG; plus $dogpile / $brave-search sweeps and YouTube talks via the $ingest-youtube lane
+       (transcripts into the local library) for anything newer than the last sweep.
