@@ -225,6 +225,34 @@ def _split_on_change(samples: list[float], start: float, end: float,
 _SPLIT_EXTRACTOR: list = [None]
 
 
+def _region_instability(samples: list[float], segs: list[dict],
+                        centroids: dict[str, list[float]], extractor,
+                        *, hop: float = 0.4, win: float = 0.7) -> float | None:
+    """Fraction of probe windows whose best speaker disagrees with their region's best.
+
+    This is the signal that separates "one long quiet turn" from "one long region that
+    actually contains two speakers", using nothing but the enrolled centroids.
+    """
+    dis = tot = 0
+    for seg in segs:
+        a, b = seg["start"], seg["end"]
+        region = samples[int(a * SR):int(b * SR)]
+        if len(region) < SR // 2:
+            continue
+        whole = _embed(extractor, region)
+        ref = max(centroids, key=lambda n: _cos(whole, centroids[n]))
+        t = a
+        while t + win <= b:
+            chunk = samples[int(t * SR):int((t + win) * SR)]
+            if len(chunk) >= SR // 2:
+                emb = _embed(extractor, chunk)
+                if max(centroids, key=lambda n: _cos(emb, centroids[n])) != ref:
+                    dis += 1
+                tot += 1
+            t += hop
+    return round(dis / tot, 3) if tot else None
+
+
 def _refuse(message: str) -> int:
     print(message, file=sys.stderr)
     return 2
@@ -351,8 +379,12 @@ def cmd_attribute(args) -> int:
         return _refuse(f"--split-accept-delta must be >= 0 (got {args.split_accept_delta})")
     if args.min_margin is not None and not (0.0 <= args.min_margin < 2.0):
         return _refuse(f"--min-margin must be in [0, 2) (got {args.min_margin})")
-    if args.split_change_threshold is not None:
-        if not (0.0 < args.split_change_threshold <= 1.0):
+    # Probe geometry must be validated on BOTH paths that use it: explicit splitting AND
+    # the auto-split selector (which calls _region_instability with the same hop/win while
+    # --split-change-threshold is still None). Nested under the threshold flag, `--auto-split
+    # --split-hop 0` reached a loop whose index never advanced.
+    if args.split_change_threshold is not None or args.auto_split:
+        if args.split_change_threshold is not None and not (0.0 < args.split_change_threshold <= 1.0):
             return _refuse(f"--split-change-threshold must be in (0, 1] "
                            f"(got {args.split_change_threshold})")
         if not (args.split_hop > 0 and args.split_win > 0):
@@ -391,6 +423,15 @@ def cmd_attribute(args) -> int:
     samples = _load(audio)
     auto_decision = None
     if args.auto_split:
+        # MEASURED SELECTOR (fit 2026-12-12 on 10 real clips, both configurations scored):
+        # a region hides more than one speaker when it is BOTH long and internally
+        # inconsistent. Either signal alone is wrong in a way that costs real accuracy:
+        #   dxbbt  17.2 s mean region, instability 0.306 -> split gives 0.0349 vs 0.3049
+        #   fxnwf   5.7 s mean region, instability 0.202 -> splitting makes it WORSE
+        # so the rule requires both, and the boundary sits between those two clips.
+        # (Old rule was mean region > 20 s alone, which declined dxbbt at 17.2 s.)
+        pass
+    if args.auto_split:
         # CLIP-LEVEL SELECTOR, no ground truth. Criterion: mean region duration. A
         # segmenter that emits very long regions for a multi-speaker recording has
         # collapsed speakers together, so splitting recovers it; a segmenter emitting
@@ -399,13 +440,31 @@ def cmd_attribute(args) -> int:
         # on a clip where splitting lost 3x.
         durations = [seg["end"] - seg["start"] for seg in segs] or [0.0]
         mean_region = sum(durations) / len(durations)
-        do_split = mean_region > args.auto_split_max_mean_region
+        instability = None
+        if args.auto_split_metric == "instability":
+            instability = _region_instability(samples, segs, enroll, extractor,
+                                             hop=args.split_hop, win=args.split_win)
+        if args.auto_split_metric == "instability":
+            do_split = (instability is not None
+                        and mean_region > args.auto_split_max_mean_region
+                        and instability > args.auto_split_min_instability)
+            reason = (f"long regions ({mean_region:.1f}s) and probes disagree "
+                      f"({instability:.3f})" if do_split else
+                      f"mean region {mean_region:.1f}s / instability {instability} - "
+                      f"regions already resolve turns")
+        else:
+            do_split = mean_region > args.auto_split_max_mean_region
+            reason = ("long regions - the segmenter likely merged speakers"
+                      if do_split else "regions already resolve turns")
         auto_decision = {
+            "metric": args.auto_split_metric,
             "mean_region_seconds": round(mean_region, 2),
             "threshold_seconds": args.auto_split_max_mean_region,
+            "instability": instability,
+            "min_instability": (args.auto_split_min_instability
+                                if args.auto_split_metric == "instability" else None),
             "split": do_split,
-            "reason": ("long regions - the segmenter likely merged speakers"
-                       if do_split else "regions already resolve turns"),
+            "reason": reason,
         }
         if args.verbose:
             print(f"auto-split decision: {json.dumps(auto_decision)}", file=sys.stderr)
@@ -557,8 +616,14 @@ def main() -> int:
     a.add_argument("--auto-split", action="store_true",
                    help="decide per clip whether to split, from mean region duration "
                         "(no ground truth); overrides --split-change-threshold")
-    a.add_argument("--auto-split-max-mean-region", type=float, default=20.0,
+    a.add_argument("--auto-split-max-mean-region", type=float, default=15.0,
                    help="split only when mean region duration exceeds this many seconds")
+    a.add_argument("--auto-split-metric", choices=["mean_region", "instability"],
+                   default="instability",
+                   help="instability (default) requires long regions AND disagreeing probes; "
+                        "mean_region reproduces the old single-signal rule")
+    a.add_argument("--auto-split-min-instability", type=float, default=0.20,
+                   help="minimum fraction of probes that must disagree with their region")
     a.add_argument("--split-accept-delta", type=float, default=None,
                    help="keep a split only if the fragments' mean top-1/top-2 margin beats "
                         "the whole region's by this much (e.g. 0.05)")

@@ -143,3 +143,27 @@ def test_smoothing_only_borrows_from_a_confident_neighbour():
     assert 'if cand["margin"] is not None and cand["margin"] >= args.min_margin:' in src
     # the old fallback that propagated low-confidence labels must be gone
     assert 'if cand["margin"] is not None and cand["margin"] > (row["margin"] or 0):' not in src
+
+
+def test_selector_requires_both_signals():
+    """The measured boundary: long regions alone split fxnwf (which gets worse), and
+    instability alone splits clips whose regions are already short and correct."""
+    src = SCRIPT.read_text()
+    assert 'a.add_argument("--auto-split-metric", choices=["mean_region", "instability"]' in src
+    assert 'a.add_argument("--auto-split-min-instability", type=float, default=0.20' in src
+    assert "mean_region > args.auto_split_max_mean_region" in src
+    assert "instability > args.auto_split_min_instability" in src
+    assert "def _region_instability(" in src
+
+
+def test_selector_defaults_match_the_fitted_boundary():
+    src = SCRIPT.read_text()
+    # dxbbt: 17.2 s mean region / 0.306 instability -> must split
+    # fxnwf:  5.7 s mean region / 0.202 instability -> must NOT split
+    assert 'a.add_argument("--auto-split-max-mean-region", type=float, default=15.0' in src
+
+
+def test_old_single_signal_rule_is_still_selectable():
+    src = SCRIPT.read_text()
+    assert 'if args.auto_split_metric == "instability":' in src
+    assert "else:\n            do_split = mean_region > args.auto_split_max_mean_region" in src

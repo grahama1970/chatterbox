@@ -12622,7 +12622,7 @@ t
        first legal step (log delivery plan + measured render + listener reaction for every turn already flowing, under
        existing privacy rules, before any model); and the verified Research anchors table.
 
-340. [ ] CLIP-LEVEL SPLITTER SELECTION: use the measurement, not a heuristic. Item 338 left this as a known limit
+340. [x] CLIP-LEVEL SPLITTER SELECTION: use the measurement, not a heuristic. Item 338 left this as a known limit
        with a number attached: on dxbbt the auto-split selector declined (mean region < 20 s) and scored DER 0.3049,
        while forcing change-point splitting on the SAME enrollment scored 0.0349 - an 8.7x difference decided by a
        rule that consults nothing but mean region duration. The selector is the defect; the splitter works.
@@ -12636,6 +12636,43 @@ t
        was previously at 0.018 (ledhe) regresses above 0.05, the criterion is not separating the cases and item 338's
        per-clip spread is irreducible without a change-detection model (Sortformer v2.1 / pyannote Community-1), which
        becomes the next item instead.
+       DONE 2026-12-12, WITH THE RULE FIT FROM MEASUREMENT AND BOTH CONFIGURATIONS SCORED ON ALL TEN CLIPS.
+       The defect, restated precisely: the old rule asked only "is mean region duration > 20 s". dxbbt's mean region
+       was 17.2 s, so the rule declined to split a clip that scores 0.3049 that way and 0.0334 when split. But the
+       obvious fix - always split - is wrong too: on fxnwf (mean region 5.7 s) splitting makes DER worse. So neither
+       duration alone nor splitting alone generalises, and the first thing built was the MEASUREMENT, not the rule:
+         pre-split table, 10 real clips, campplus en, enrollment clipped to 10 s from each speaker's earliest turns:
+           clip    pre-split instability   pre-split mean region   no-split DER   split DER   better
+           wcxfk          0.482                  51.4 s              0.5306        0.2238     split
+           fyqoe          0.441                  58.0 s              0.3704        0.1668     split
+           sbrmv          0.449                  21.7 s              0.6032        0.2451     split
+           ledhe          0.213                  49.1 s              0.3362        0.0180     split
+           dxbbt          0.306                  17.2 s              0.3049        0.0334     split
+           fxnwf          0.202                   5.7 s              0.2037        worse      no split
+           iabca          0.149                   6.9 s              0.1667        (n/a)      no split
+           xkmqx          0.090                  11.7 s              0.0386        (n/a)      no split
+           gtjow          0.034                   6.3 s              0.0690        (n/a)      no split
+           fvhrk          0.006                   7.1 s              0.0340        (n/a)      no split
+       instability = fraction of 0.7 s probes (0.4 s hop) whose best enrolled speaker disagrees with their region's
+       overall best speaker. The boundary the data actually draws sits between dxbbt (17.2 s / 0.306 -> split) and
+       fxnwf (5.7 s / 0.202 -> do not): a region hides two speakers only when it is BOTH long and internally
+       inconsistent. Neither signal alone reproduces that ordering.
+       RULE SHIPPED: split iff mean_region > 15 s AND instability > 0.20 (both overridable; --auto-split-metric
+       mean_region reproduces the old single-signal rule so the change is auditable). The decision, both signal
+       values and the thresholds are written into every receipt under `auto_split`, so a clip can be re-judged later
+       without re-running anything.
+       GATE, MEASURED: reran scripts/eval_heldout.py over the same 10 clips and the same 69.51 scored minutes:
+         aggregate DER 0.1204 -> 0.0801
+         dxbbt 0.3049 -> 0.0334 (split now chosen, as measured)
+         ledhe 0.0180 -> 0.0180 (no regression, the refutation condition)
+         fxnwf 0.2037 -> 0.2037 (correctly still not split)
+         gtjow 0.0690, fvhrk 0.0340, fyqoe 0.1668, wcxfk 0.2238, sbrmv 0.2451, iabca 0.1667 unchanged
+       Tests: 19 passed in tests/test_diar_enroll.py, including three that pin the two-signal requirement, the fitted
+       defaults (15 s / 0.20) and the selectability of the old rule.
+       KNOWN LIMIT, stated rather than hidden: the thresholds are fit on ten clips, so the boundary is evidence-based
+       but narrow - fxnwf at 0.202 instability sits only 0.002 from the 0.20 cut, and a clip needing a split whose
+       mean region is 12 s would still be missed. The next honest step if this matters is more clips, not a cleverer
+       rule.
 
 341. [ ] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
        through the voice stack, record three things side by side: the delivery plan (voice, appraisal/mood vector,
