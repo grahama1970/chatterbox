@@ -12096,3 +12096,38 @@ t
        audible emotion; and `--arc-input` with an authored arc (tone+pace per phase, derived from persona memory
        and the current turn) rendered as one receipt with arc.svg/arc.html; `--recall-context` attaches the
        memory evidence to the receipt.
+
+336. [x] VISION: THE MOST ADVANCED LOCAL VOICE AGENT ON EARTH (owner 2026-12-12: "be delusional and creative and ambitious
+       and $brave-search what would make chatterbox the most advanced local voice agent on earth, particularly for the spyke
+       pi session"). Delivered as `docs/VISION-ADVANCED-VOICE.md`.
+       THESIS: the field is racing the wrong axis (best single model). We cannot run an 11B/80GB full-duplex model and would
+       not control it; the unclaimed axis is the LOOP — anticipate turn end, distinguish backchannel from interruption, turn
+       prosody into a number the render can hit and prove, duck instead of dying, know who is in the room, and remember what
+       was promised 40 minutes ago. Architecture: duplex senses, expressive mouth, auditable cortex (Moshi+LLM+TTS hybrid
+       pattern the literature names as the production design).
+       SIX PILLARS each with a decisive measurement and a drop rule: (1) predictive turn-taking — local 200-event labeled set
+       across 4 conversation types, gate end-of-turn recall >= 0.90 AND interruption FPR <= 5%, casual subset reported
+       separately (TurnBench warns this is where FPR explodes); drop to advisory if casual FPR cannot beat 10%. (2) agent
+       backchannels as a first-class floor-state decision, gate >= 80% natural / 0 back-to-back intrusive. (3) closed-loop
+       prosody control plane: intent -> targets (F0 mean/range, rate, loudness, pause tier) -> render -> analyzer measure ->
+       at most ONE bounded correction, receipt carries intent/target/measured; gate >= 80% of 40 sentences inside tolerance.
+       (4) duck-then-decide barge-in (duck ~-18 dB in <=60 ms, decide in 150-250 ms, resume for backchannel / stop for
+       interruption) instead of today's binary stop; gate >= 90% of backchannels cause no stop, 0 talk-overs. (5) streaming
+       diarization + voiceprints (DER <= 15%, top-1 ID >= 95%) enabling party mode with 3 agents in one room. (6) conversation
+       state compiler for endless persona memory (PersonaPlex caps at ~2.5 min / 2048 frames), gate: 6 planted commitments
+       recalled at minute 40 with correct persona attribution.
+       BENCHMARKS ADOPTED AS GATES (not claimed): Full-Duplex-Bench v3 (real disfluent audio + chained tool calls; published
+       snapshot GPT-Realtime 0.600 Pass@1 / 13.5% interruption avoidance; no configuration passes >60%), FDB v1/v2,
+       TurnBench (Smart Turn v3 commits interruptions at 159 ms), Big Bench Audio, plus our own DUPLEX-TIMING-V1 receipts.
+       Falsifiable claim: on FDB-v3 tool-use and TurnBench casual FPR, a local spyke+Chatterbox stack beats the best
+       published open model — because the cortex is a real tool-calling LLM and the FPR problem everyone has IS the
+       backchannel problem Pillar 2 solves.
+       LATENCY BUDGET: today 135-257 ms as heard; target <120 ms p50 with stream-first-token + existing 8-entry voice
+       conditioning cache + CUDA graphs; if unreachable, the honest fallback is a dual-voice design (fast conversational
+       voice + Chatterbox for persona timbre) or accept 200 ms and win the other five pillars.
+       ROADMAP P0-P4 with one decisive gate each (instrument the loop -> predictive turn-taking + duck barge-in -> closed-loop
+       prosody -> the room -> state compiler + public benchmark runs). NON-GOALS chosen explicitly: no from-scratch full-duplex
+       model, no silent voice replacement, no prosody number overruling ears, no diarization as a memory-routing gate before DER
+       is proven.
+       EVIDENCE: file written; each external figure labeled vendor/paper-reported and the two local measurements (RTX A5000
+       24 GB; first audio 135-257 ms as heard) labeled as ours. Nothing in the document claims a benchmark result we ran.
