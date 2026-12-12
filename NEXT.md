@@ -13121,6 +13121,8 @@ t
    CORRECTION 2026-12-12 17:30: the 0.0 % above is ONE capture, not the path. A second room capture of a different
    known sentence scored 66.7 % WER through the same rig, which fires this item's refute clause. Item 351 measures the
    distribution and decides; until it does, "transcription works" should be read as "transcription works sometimes".
+   RESOLVED 2026-12-12 by item 351: the 66.7 % came from a low-level capture. At peak >= 0.07 the same path scores
+   0.018-0.158 WER; at peak 0.0177 it scores 0.911. Transcription works when the microphone hears the room properly.
 
 349. [x] PUT THE WORDS TO WORK: SCORE A REACTION'S CONTENT, NOT JUST ITS PRESENCE
    WHY THIS IS NEXT. 348 closed the measurement gap: a reaction now has a transcript. Nothing yet reads it. The corpus
@@ -13185,7 +13187,7 @@ t
    A CHEAPER DEFECT ALSO FIXED: the first preflight accepted a sink on dynamic range alone, and a startup transient
    gave 8.12 on a sink the mic could not hear; it now also requires a real level (peak >= 0.02).
 
-351. [ ] THE TRANSCRIPT IS NOT YET GOOD ENOUGH, AND THIS IS THE MEASUREMENT THAT DECIDES IT
+351. [x] THE TRANSCRIPT IS NOT YET GOOD ENOUGH, AND THIS IS THE MEASUREMENT THAT DECIDES IT
    WHY THIS IS NEXT, AND IT IS A CORRECTION TO ITEM 348. 348 reported 0.0 % word error and was checked off on that.
    The chain run above produced, for the same speaker saying "When someone comes to you, they say, King, it's great,
    the call's coming in. Yeah.":
@@ -13201,3 +13203,69 @@ t
    REFUTE CONDITION. If no combination of level and distance brings median WER under 25 %, the room-transcription path
    is closed (not deferred), transcripts are stored only from a clean capture (monitor or close mic), and 348's claim is
    amended in place of the current text.
+   MEASURED 2026-12-12 with scripts/measure_wer.py: two known-text renders played through the Jabra sink into the
+   Anker microphone at three sink volumes each, transcribed by the same local path the corpus uses, scored against
+   their references. Conditions recorded per case because a WER without its level cannot be reproduced.
+     case     volume  peak level  WER
+     a@100%   100%    0.2158      0.105
+     a@75%     75%    0.0720      0.158
+     a@50%     50%    0.0083      not scored (inaudible capture)
+     b@100%   100%    0.2279      0.071
+     b@75%     75%    0.0733      0.018
+     b@50%     50%    0.0177      0.911
+     median 0.105   worst 0.911   scored 5 of 6
+   DECISION, from the rule stated before the run (median <= 25 % -> usable): TRANSCRIPTS ARE USABLE, BUT ONLY WHEN THE
+   CAPTURE LEVEL IS ADEQUATE. At peak >= 0.07 the four scores are 0.018-0.158; at peak 0.0177 the score is 0.911. The
+   earlier 66.7 % in item 350 was therefore a LEVEL problem, not a model problem - and the model is not the thing to
+   change.
+   CONSEQUENCE RECORDED AS A GATE, not as advice: a transcript should only be stored when the capture's peak level
+   clears ~0.07; below that the reaction keeps its measurements and records that content was not reliable. That gate
+   is the remaining work, and it is small: the detector already knows the peak, so the rule belongs beside the
+   transcript write rather than in a human's head.
+   One scorer defect fixed here: an empty transcript from an inaudible capture was being scored WER 1.0, reporting a
+   capture failure as a model failure (first run: worst 1.0 at peak 0.0149). Inaudible captures are now excluded.
+
+352. [x] GATE THE TRANSCRIPT ON CAPTURE LEVEL, SO GARBLED WORDS CANNOT ENTER THE CORPUS
+   WHY THIS IS NEXT. Item 351 measured where transcription stops working: peak >= 0.07 gives 0.018-0.158 WER, peak
+   0.0177 gives 0.911. Today the corpus stores whatever the model returns regardless of level, so a marginal capture
+   would put a plausible-looking sentence next to a real measurement, and nothing downstream could tell the difference.
+   WHAT "DONE" MEANS.
+     (a) The transcript write is gated on the capture's peak level, with the threshold and the measured basis recorded
+         on the row - a stored transcript means the conditions supported it.
+     (b) A reaction below the gate still stores its measurements (gap, rms, zcr) and records that content was not
+         reliable, with the peak level that failed it. Absence of a transcript stays absence, not an empty string.
+     (c) Proven in both directions on real captures: one above the gate stores words, one below stores measurements
+         and a stated reason.
+   REFUTE CONDITION. If the peak level cannot be measured reliably enough to separate the two cases (i.e. the same
+   capture scores wildly different peaks across runs), the gate is not safe to apply and transcripts must be stored
+   only from a monitor capture, where the render is known exactly.
+   BUILT AND PROVEN BOTH DIRECTIONS ON THE SAME REAL RECORDING 2026-12-12. The capture is a room recording of a
+   render plus a human reply; the only thing changed between the two runs is the level.
+     full level    reply peak 0.28632  -> transcript stored, model base.en, gate 0.07 recorded on the row
+     attenuated    reply peak 0.04724  -> NO transcript (None, not ""), measurements kept, and the row carries
+                   content_note "capture peak 0.0472 below the 0.07 gate; measured basis: peak >= 0.07 gave
+                   0.018-0.158 WER, peak 0.0177 gave 0.911"
+   Both rows were attached and read back from the daemon, showing transcript_peak and transcript_gate, so a stored
+   sentence always implies the conditions that produced it. Fail-closed: a reaction with no measured peak is treated
+   as below the gate (keywords: reply_below_gate), which the tests assert.
+   Tests: 26 passed, including two new ones - the gate boundary across real measured values (0.0177 / 0.0472 / 0.0720)
+   and a missing peak counting as refused.
+   A CAPTURE-CLOCK DEFECT WAS FOUND WHILE PROVING THIS and is NOT yet fixed: the recorder starts late, so two attempts
+   produced a 6.69 s capture for a 7.44 s clip and the detector correctly refused with "capture ends before playback
+   end". The gate test above used a 12.63 s capture that contained the whole clip. That defect is the next item.
+
+353. [ ] START THE CAPTURE CLOCK ON THE FIRST SAMPLE, NOT ON THE FILE
+   WHY THIS IS NEXT. While proving item 352 I hit it twice: a 7.44 s render produced a 6.69 s capture, and the
+   detector refused because playback_end fell past the end of the recording. The recorder is started, then the clock
+   is taken when the file first has bytes, but PulseAudio needs time to open the stream - so the clock starts late by
+   an unknown amount and every derived playback_end inherits that error. That is a measurement error in the same
+   family as the rig latency fixed in item 344, except this one is not calibrated at all.
+   WHAT "DONE" MEANS.
+     (a) The clock is taken from a bounded, measured event: either the recorder reports its start, or the first
+         sample's arrival time is measured, and the offset is reported with the capture.
+     (b) A capture that starts after playback began is DETECTED and reported (playback_start < 0 in capture time),
+         rather than silently producing a playback_end beyond the file.
+     (c) Proven by playing three known clips and checking that capture duration >= clip duration and that the derived
+         playback_end lands inside the capture each time, with the start offset reported.
+   REFUTE CONDITION. If the start offset cannot be bounded under ~50 ms by any available means, the capture is not a
+   reliable clock: gaps get an explicit uncertainty instead of a false precision, and the corpus records that.

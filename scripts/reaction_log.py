@@ -74,6 +74,9 @@ class ReactionSignals(BaseModel):
     next_turn_text: str | None = None
     transcript: str | None = None
     transcript_model: str | None = None
+    transcript_peak: float | None = None
+    transcript_gate: float | None = None
+    content_note: str | None = None
     reply_rms: float | None = None
     reply_zcr: float | None = None
     topic_reopened: bool | None = None
@@ -210,7 +213,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
                                listener_left=args.listener_left,
                                reply_rms=args.reply_rms, reply_zcr=args.reply_zcr,
                                transcript=args.transcript,
-                               transcript_model=args.transcript_model)
+                               transcript_model=args.transcript_model,
+                               transcript_peak=args.transcript_peak,
+                               transcript_gate=args.transcript_gate,
+                               content_note=args.content_note)
     if args.reply_audio:
         audio = Path(args.reply_audio)
         if not audio.is_file():
@@ -334,6 +340,9 @@ def main() -> int:
     att.add_argument("--reply-zcr", type=float, help="measured zero-crossing rate of that reply")
     att.add_argument("--transcript", help="words the listener said, transcribed from the reply slice")
     att.add_argument("--transcript-model", help="local model that produced the transcript")
+    att.add_argument("--transcript-peak", type=float, help="reply peak level the transcript came from")
+    att.add_argument("--transcript-gate", type=float, help="level gate in force when it was decided")
+    att.add_argument("--content-note", help="why no transcript was stored, when that is the case")
     att.add_argument("--topic-reopened", action=argparse.BooleanOptionalAction, default=None)
     att.add_argument("--listener-left", action=argparse.BooleanOptionalAction, default=None)
     att.set_defaults(func=cmd_attach)

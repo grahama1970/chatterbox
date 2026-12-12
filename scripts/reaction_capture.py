@@ -42,6 +42,10 @@ REPLY_CAP_S = 30.0
 # The cap below still bounds the window, so a longer pause tolerance cannot run away.
 TRANSCRIBE_TAIL_MS = 2000
 TRANSCRIBE_CAP_S = 25.0
+# Item 351 measured where transcription stops working: peak >= 0.07 gave 0.018-0.158 WER across four room
+# captures; peak 0.0177 gave 0.911. Storing a confident-looking sentence from a marginal capture would put
+# plausible words next to a real measurement with nothing downstream able to tell them apart.
+TRANSCRIPT_MIN_PEAK = 0.07
 # Acoustic decay after playback: measured loud-to-silent on the real monitor capture over ~0.2 s.
 TAIL_GUARD_MS = 250
 # Below this peak/floor ratio a capture has no usable signal (silence or a muted microphone).
@@ -158,6 +162,11 @@ def transcribe_slice(samples: array.array, sr: int, start_s: float, duration_s: 
         slice_path.unlink(missing_ok=True)
 
 
+def reply_below_gate(out: dict) -> bool:
+    """True when the reply's level cannot support a reliable transcript (item 351's measured gate)."""
+    return (out.get("reply") or {}).get("peak", 0.0) < TRANSCRIPT_MIN_PEAK
+
+
 def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_reply_s: float,
            floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0,
            transcribe_model: str | None = None) -> dict:
@@ -265,7 +274,14 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                           f"{(run_end - run_start) * FRAME_MS / 1000:.2f}s, under {min_reply_s:.2f}s",
                 "capture": str(capture), "playback_end_s": playback_end_s}
     out = _reaction(samples, frame, sr, levels, run_start, run_end, playback_end_s, threshold, floor)
-    if transcribe_model:
+    if transcribe_model and reply_below_gate(out):
+        # Below the gate: keep the measurements, refuse the words, and say why on the row.
+        peak = out["reply"]["peak"]
+        out["transcript_skipped"] = {
+            "reason": (f"capture peak {peak:.4f} below the {TRANSCRIPT_MIN_PEAK:.2f} gate; measured "
+                       f"basis: peak >= 0.07 gave 0.018-0.158 WER, peak 0.0177 gave 0.911"),
+            "peak": peak, "gate": TRANSCRIPT_MIN_PEAK}
+    elif transcribe_model:
         reply = out["reply"]
         # A sentence contains pauses, and the measurement window ends at the FIRST 400 ms one. Scanning
         # forward from run_end therefore sits in that silence and stops immediately - measured: a 7.4 s
@@ -360,7 +376,11 @@ def main(argv: list[str]) -> int:
                     "--reply-zcr", str(result["reply"]["zcr"])] + (
                     ["--transcript", (result.get("transcript") or {}).get("text"),
                      "--transcript-model", (result.get("transcript") or {}).get("model")]
-                    if (result.get("transcript") or {}).get("text") else [])
+                    if (result.get("transcript") or {}).get("text") else []) + [
+                    "--transcript-peak", str((result.get("reply") or {}).get("peak")),
+                    "--transcript-gate", str(TRANSCRIPT_MIN_PEAK)] + (
+                    ["--content-note", result["transcript_skipped"]["reason"]]
+                    if result.get("transcript_skipped") else [])
         try:
             with contextlib.redirect_stdout(_buf):
                 proc_run = rl.main()

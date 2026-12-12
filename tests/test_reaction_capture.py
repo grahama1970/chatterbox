@@ -141,3 +141,17 @@ def test_reaction_schema_carries_a_transcript_and_its_model():
     assert sig.model_dump()["transcript"] == "you build the thing"
     # Absence stays absence: a reaction with no transcript stores None, not "".
     assert rl.ReactionSignals(channel="voice").transcript is None
+
+
+def test_transcript_gate_refuses_a_level_it_cannot_trust():
+    """Item 351 measured the boundary: peak >= 0.07 gave 0.018-0.158 WER, peak 0.0177 gave 0.911."""
+    assert rc.reply_below_gate({"reply": {"peak": 0.0177}}) is True
+    assert rc.reply_below_gate({"reply": {"peak": 0.0472}}) is True
+    assert rc.reply_below_gate({"reply": {"peak": 0.0720}}) is False
+    # No measured peak: cannot prove the level, so the words are not stored.
+    assert rc.reply_below_gate({}) is True
+    assert rc.reply_below_gate({"reply": {}}) is True
+
+
+def test_gate_threshold_is_the_measured_one():
+    assert rc.TRANSCRIPT_MIN_PEAK == 0.07
