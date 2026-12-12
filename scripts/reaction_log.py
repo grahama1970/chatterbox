@@ -249,6 +249,7 @@ FOR t IN @@coll
   FILTER @arousal_max == null OR (t.plan.arousal != null AND t.plan.arousal <= @arousal_max)
   FILTER @tag == null OR @tag IN t.plan.tags
   FILTER @reaction_only == false OR t.reaction != null
+  FILTER @label == null OR t.reaction.label == @label
   SORT t.created_at DESC
   LIMIT @k
   RETURN {turn_id: t.turn_id, plan: t.plan, render: t.render, reaction: t.reaction}
@@ -256,10 +257,11 @@ FOR t IN @@coll
     resp = _post("/query", {"aql": aql, "bind_vars": {
         "@coll": COLLECTION, "schema": SCHEMA, "stance": args.stance,
         "arousal_max": args.arousal_max, "tag": args.delivery_tag,
-        "reaction_only": bool(args.reaction_only), "k": args.k}})
+        "reaction_only": bool(args.reaction_only), "label": args.label, "k": args.k}})
     rows = resp.get("documents") or []
     print(json.dumps({"filters": {"stance": args.stance, "arousal_max": args.arousal_max,
-                                  "tag": args.delivery_tag, "reaction_only": args.reaction_only},
+                                  "tag": args.delivery_tag, "reaction_only": args.reaction_only,
+                      "label": args.label},
                       "matched": len(rows),
                       "rows": [{"turn_id": r.get("turn_id"),
                                 "delivery": {k: (r.get("plan") or {}).get(k)
@@ -340,6 +342,7 @@ def main() -> int:
     qry.add_argument("--stance")
     qry.add_argument("--arousal-max", type=float)
     qry.add_argument("--reaction-only", action="store_true")
+    qry.add_argument("--label", help="only reactions labelled continues/questions/redirects/dismisses")
     qry.add_argument("--delivery-tag")
     qry.add_argument("--scope")
     qry.add_argument("--k", type=int, default=10)

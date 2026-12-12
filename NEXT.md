@@ -13119,7 +13119,7 @@ t
         before storage - caught by a /query read-back showing transcript null.
    Tests: 17 passed (tests/test_reaction_capture.py 8 + tests/test_reaction_log.py 7 + 2 new here).
 
-349. [ ] PUT THE WORDS TO WORK: SCORE A REACTION'S CONTENT, NOT JUST ITS PRESENCE
+349. [x] PUT THE WORDS TO WORK: SCORE A REACTION'S CONTENT, NOT JUST ITS PRESENCE
    WHY THIS IS NEXT. 348 closed the measurement gap: a reaction now has a transcript. Nothing yet reads it. The corpus
    can say "someone replied 1.36 s later and said these words", and nothing decides whether those words are a
    continuation, a question back, a topic change, or a dismissal - which is exactly what item 339's dropped mechanism 2
@@ -13134,3 +13134,34 @@ t
      (c) labelled rows are queryable (e.g. --label continues) end to end from the daemon.
    REFUTE CONDITION. If most real transcripts fall outside every rule, the taxonomy is wrong for this corpus and is
    dropped rather than expanded until it fits - the same standard item 341 applied to the learned listener.
+   BUILT 2026-12-12: scripts/label_reactions.py, deterministic, no model.
+     labels + rules     dismisses (negation-open, closing-phrase), questions (interrogative-open, question-mark),
+                        redirects (topic-shift), continues (agreement-open, adds-detail, tag-invites-agreement)
+     no catch-all       a neutral sentence comes back UNLABELLED; proved by test, not by prose
+     stored             reaction.label + reaction.label_rule, written through the daemon and verified by read-back
+     queryable          `reaction_log.py query --label continues` -> matched 1 (transcript-348);
+                        `--label questions` -> matched 0
+     report             rows 1, distribution {"continues [continue.tag-invites-agreement]": 1},
+                        single_row_labels lists that one label so a once-firing rule cannot hide
+   ONE RULE WAS CORRECTED BY THE ONLY REAL TRANSCRIPT: "Right, that's the whole point, isn't it?" was first
+   labelled questions by the plain question-mark rule, which is wrong - a tag question invites agreement. Added
+   continue.tag-invites-agreement ahead of question.mark, re-ran, and the row moved to continues with that rule id.
+   HONEST LIMIT, STATED SO IT IS NOT MISTAKEN FOR VALIDATION: the corpus holds exactly ONE transcript, so the
+   distribution is one row. That satisfies the reporting requirement and proves the mechanism end to end, but it
+   cannot say whether the taxonomy fits real conversation - the refute condition ("most transcripts fall outside every
+   rule") is undecidable at n=1. The next item carries that, and it needs transcripts, not code.
+
+350. [ ] THE WHOLE CHAIN, ONE COMMAND, WITH A REAL RECORDING
+   WHY THIS IS NEXT. Every link is proven separately: capture (344), detection (342), transcription (348), labelling
+   (349), supervision (346). Nobody has run them in sequence as one operation, so the integration - arguments
+   threading, log fields, label landing on the right row - is untested, and a break there is exactly what makes a
+   pipeline look finished while producing nothing.
+   WHAT "DONE" MEANS.
+     (a) One command runs render -> playback -> microphone capture -> detection -> transcription -> labelling ->
+         corpus write -> read-back, and prints a single receipt naming each stage's evidence.
+     (b) Run against a real recording played through the room, not a fixture file: the receipt must show the detected
+         gap, the transcript, the label with its rule id, and the row read back from the daemon.
+     (c) Any stage that fails stops the chain with that stage named; no later stage invents a value for an earlier
+         one (e.g. no transcript when detection found no reply).
+   REFUTE CONDITION. If the chain cannot be run as one command without manual repair between stages, then the corpus
+   is an assembly of parts rather than a pipeline, and that is recorded as the state instead of being papered over.
