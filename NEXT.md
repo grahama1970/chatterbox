@@ -12860,3 +12860,57 @@ t
    it against the logged turn, and the corpus has its first captured-by-detector reaction rather than a hand-typed one.
    REFUTE CONDITION. If a human reply produces reaction_present false, or a gap off by more than 0.15 s, the room path
    is not reliable enough to build on and reactions stay human-attached by design (item 341's mechanism 2 stays dropped).
+   PREPARATION DONE 2026-12-12, AND IT CORRECTED MY OWN PREMISE. Item 343's live runs captured the MONITOR, which
+   only carries what the system plays - a person replying out loud is invisible to it. Every "live listener" run so
+   far therefore had a synthetic reply played into the sink, which is why the mechanism looked proven end to end.
+   Measured the difference: a microphone capture (Anker PowerConf S330) of the same render played through the
+   speakerphone finds it at envelope correlation 0.6581 (vs 0.9962 through the monitor) because the device's echo
+   canceller attenuates its own playback. That is what a real human reply must be recorded on.
+   scripts/live_reaction_probe.sh now defaults to an alsa_input source, REFUSES a monitor source by name, records
+   from playback end, and writes a receipt in either outcome. Two runs with nobody speaking returned absence and a
+   receipt (live-probe-20261212T163716 and ...163737, the latter reporting "voiced run after playback end was only
+   0.04s, under 0.30s"). A third defect fell out of this: alignment took the GLOBAL maximum, which on mic audio sat
+   at a spurious 5.16 s lag and pushed playback_end past the end of the file; it now takes the earliest lag within
+   2% of the best score, and playback_end came back sane at 8.30 s.
+   WHAT IS LEFT IS EXACTLY ONE THING, AND IT IS NOT CODE: a person hearing the clip and answering it. Everything
+   around that - source selection, refusal of monitors, alignment, threshold, gap measurement (0.10 s from ground
+   truth), receipt, and the corpus write - is measured and in place.
+   READINESS COMPLETED 2026-12-12, AND IT TOOK FOUR MORE DEFECTS TO GET THERE. What is now measured:
+     microphone hears the room   0.175 RMS peak vs 0.0007 floor through a sink OTHER than the microphone's own
+                                 device. Through the mic's own speakerphone the capture is flat (0.0025 RMS for 12 s)
+                                 because its echo canceller deletes the playback - so the probe now picks a sink
+                                 distinct from the microphone and refuses a monitor source by name.
+     rig latency                 calibrate_latency.sh, 150 ms 1 kHz tone, 3 clicks: median 0.218 s, samples
+                                 0.225/0.203/0.218, spread 0.022 s, usable. Without it the room path reported gaps
+                                 0.157 s and 0.247 s long (outside the 0.15 s bar).
+     with the correction         same two room captures -> errors -0.061 s and +0.029 s, both INSIDE the bar.
+     probe end to end            live-probe-20261212T164429: nobody spoke, so it reported "no reply measured -
+                                 no speech of at least 0.30s starting within 4.00s after playback end 8.36s", wrote a
+                                 receipt with both sha256s and alignment 0.66, and did not crash. It also passes its
+                                 own measured playback_end now, because through a microphone the render correlates
+                                 at 0.47-0.66 and the derive-from-alignment gate correctly refuses to guess.
+   Defects fixed on the way, each caught by running it rather than reading it: a `rm -rf "$OUT"` I introduced into the
+   probe (it deleted its own receipt directory), a `shift 2 || shift 1` argument bug, no cleanup trap for Ctrl-C, a
+   detector refusal that killed the receipt writer on an empty JSON, a spurious alignment peak on a FLAT capture
+   (correlation 0.6581 on a 12 s capture with no audible content - now refused by a peak/floor >= 4 gate), and the
+   global-maximum alignment that put playback_end past the end of the file (now the earliest lag within 2% of best).
+   One guard refusal, resolved by its owner: the sink-selection variable was named MIC_KEY, which tripped the
+   env-dump backstop on a 6-character device id; renamed MIC_SINK_ID per the secret-guard owner, feature kept.
+   WHAT REMAINS IS ONE PERSON AND FIFTEEN SECONDS. Everything else is measured and in place.
+   FINAL READINESS PASS 2026-12-12 (all four pieces, one after another, nothing else touched):
+     calibrate_latency.sh       run twice; median latency 0.218 s then 0.211 s, spread 0.022 / 0.028, usable both times
+     latency-corrected room     errors -0.061 s and +0.029 s against independent ground truth (bar is 0.15 s)
+     probe, nobody speaking     live-probe-20261212T164429 wrote a receipt, reported absence, did not crash
+     tests                      13 passed (tests/test_reaction_capture.py 6 + tests/test_reaction_log.py 7)
+     shell syntax               bash -n clean on both scripts
+   THE ONE ACTION LEFT, WHICH NEEDS A PERSON AND NOTHING ELSE:
+     cd /home/graham/workspace/experiments/chatterbox
+     scripts/live_reaction_probe.sh /mnt/storage12tb/embry-voice/turns/spyke_row_a.wav 12 --latency-s 0.218
+   When it prints ">>> CLIP FINISHED ... SPEAK NOW", say one sentence out loud. The receipt in
+   /mnt/storage12tb/skills/chatterbox-speak/outputs/live-probe-<stamp>/receipt.json then holds reaction_present,
+   the corrected gap, reply rms/zcr and the alignment. Feed it to the corpus with:
+     scripts/reaction_capture.py detect --capture <that capture.wav> --playback-end-s <from the receipt> \
+         --latency-s 0.218 --turn-id <logged turn id>
+   THIS ITEM CANNOT BE CHECKED OFF BY ME: every mechanical step is measured and landed, and the remaining step is a
+   human voice in the room. Marking it done without that run would be the exact fabrication this whole chain
+   (341 -> 342 -> 343 -> 344) exists to prevent.

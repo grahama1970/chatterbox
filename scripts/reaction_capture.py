@@ -37,6 +37,10 @@ REPLY_GAP_MS = 400
 REPLY_CAP_S = 30.0
 # Acoustic decay after playback: measured loud-to-silent on the real monitor capture over ~0.2 s.
 TAIL_GUARD_MS = 250
+# Below this peak/floor ratio a capture has no usable signal (silence or a muted microphone).
+MIN_DYNAMIC_RANGE = 4.0
+# A render's presence must be demonstrated, not assumed: near-flat envelopes correlate by accident.
+MIN_ALIGN_CORRELATION = 0.80
 
 
 def _rms(frames: array.array, start: int, end: int) -> float:
@@ -79,21 +83,41 @@ def envelope(samples: array.array, sr: int, ms: int = FRAME_MS) -> list[float]:
 
 
 def align_render(cap_env: list[float], ren_env: list[float]) -> tuple[float, int]:
-    """Return (normalized correlation, lag in frames) for the best envelope alignment."""
-    best = (-1.0, 0)
+    """Return (normalized correlation, lag in frames) for the render's position in the capture.
+
+    Prefers the EARLIEST strong peak, not the global maximum. Measured on a microphone capture whose
+    render was partly suppressed by the speakerphone's echo canceller: the global maximum sat at a
+    spurious lag of 5.16 s (correlation 0.685) and derived a playback_end past the end of the file,
+    which then read as "nothing was recorded after the render". The render cannot start late and
+    early: any lag within 2% of the best score is preferred if it comes first.
+    """
     span = len(ren_env)
+    scored: list[tuple[float, int]] = []
     for lag in range(0, max(1, len(cap_env) - span)):
         window = cap_env[lag:lag + span]
         num = sum(a * b for a, b in zip(window, ren_env))
         den = math.sqrt(sum(a * a for a in window) * sum(b * b for b in ren_env)) or 1.0
-        c = num / den
-        if c > best[0]:
-            best = (c, lag)
-    return best
+        scored.append((num / den, lag))
+    if not scored:
+        return (0.0, 0)
+    best = max(c for c, _ in scored)
+    if best <= 0:
+        return (0.0, 0)
+    for c, lag in scored:                      # first lag effectively as good as the best
+        if c >= best * 0.98:
+            return (c, lag)
+    return (best, max(scored, key=lambda t: t[0])[1])
+
+
+def dynamic_range(env: list[float]) -> float:
+    """Peak frame RMS divided by the 10th-percentile frame RMS. Below ~4 there is nothing to hear."""
+    ordered = sorted(env)
+    floor = ordered[max(0, int(len(ordered) * 0.10))] or 1e-9
+    return max(env) / floor
 
 
 def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_reply_s: float,
-           floor_mult: float, render_path: Path | None = None) -> dict:
+           floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0) -> dict:
     samples, sr = _load_mono(capture)
     cancelled = None
     if render_path is not None:
@@ -103,7 +127,19 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                              f"invent an alignment that does not match the room")
         ren_env = envelope(render, sr)
         cap_env_pre = envelope(samples, sr)
+        span = dynamic_range(cap_env_pre)
+        if span < MIN_DYNAMIC_RANGE:
+            raise SystemExit(
+                f"{capture}: no audible audio in this capture (peak/floor frame RMS = {span:.2f}, "
+                f"needs >= {MIN_DYNAMIC_RANGE}). A nearly flat capture cannot prove an alignment, so "
+                f"no reaction is reported rather than a spurious one - check the microphone is actually "
+                f"hearing the room.")
         corr, lag = align_render(cap_env_pre, ren_env)
+        if playback_end_s is None and corr < MIN_ALIGN_CORRELATION:
+            raise SystemExit(
+                f"{capture}: the render was not found in this capture (best envelope correlation "
+                f"{corr:.3f} < {MIN_ALIGN_CORRELATION}). Either the microphone did not hear the clip "
+                f"or the wrong render was given; refusing to guess playback_end.")
         offset_s = lag * FRAME_MS / 1000
         cancelled = {"render": str(render_path), "offset_s": round(offset_s, 3),
                      "correlation": round(corr, 4)}
@@ -186,6 +222,12 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                           f"{(run_end - run_start) * FRAME_MS / 1000:.2f}s, under {min_reply_s:.2f}s",
                 "capture": str(capture), "playback_end_s": playback_end_s}
     out = _reaction(samples, frame, sr, levels, run_start, run_end, playback_end_s, threshold, floor)
+    if latency_s:
+        # The rig's own delay is not part of the listener's gap: measure it once with
+        # calibrate_latency.sh and subtract it, so a reported gap is what the person experienced.
+        out["gap_raw_s"] = out["gap_s"]
+        out["gap_s"] = round(out["gap_s"] - latency_s, 3)
+        out["latency_s"] = latency_s
     if cancelled:
         out["render_cancelled"] = cancelled
     return out
@@ -217,6 +259,8 @@ def main(argv: list[str]) -> int:
     d.add_argument("--max-gap-s", type=float, default=DEFAULT_MAX_GAP_S)
     d.add_argument("--min-reply-s", type=float, default=DEFAULT_MIN_REPLY_S)
     d.add_argument("--floor-mult", type=float, default=DEFAULT_FLOOR_MULT)
+    d.add_argument("--latency-s", type=float, default=0.0,
+                   help="rig latency from calibrate_latency.sh, subtracted from the reported gap")
     d.add_argument("--render", type=Path,
                    help="the WAV that was played; cancels it out of the capture before detection")
     d.add_argument("--turn-id", help="attach the detected reaction to this logged turn")
@@ -232,7 +276,7 @@ def main(argv: list[str]) -> int:
         print(f"capture not found: {args.capture}", file=sys.stderr)
         return 2
     result = detect(args.capture, args.playback_end_s, args.max_gap_s, args.min_reply_s,
-                    args.floor_mult, args.render)
+                    args.floor_mult, args.render, args.latency_s)
 
     if args.turn_id:
         if not result["reaction_present"]:
@@ -242,10 +286,15 @@ def main(argv: list[str]) -> int:
             return 1
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import reaction_log as rl  # noqa: PLC0415
-        proc_run = rl.main(["attach", "--turn-id", args.turn_id, "--channel", args.channel,
-                            "--gap-s", str(result["gap_s"]),
-                            "--reply-rms", str(result["reply"]["rms"]),
-                            "--reply-zcr", str(result["reply"]["zcr"])])
+        saved = sys.argv
+        sys.argv = ["reaction_log.py", "attach", "--turn-id", args.turn_id,
+                    "--channel", args.channel, "--gap-s", str(result["gap_s"]),
+                    "--reply-rms", str(result["reply"]["rms"]),
+                    "--reply-zcr", str(result["reply"]["zcr"])]
+        try:
+            proc_run = rl.main()
+        finally:
+            sys.argv = saved
         result["attached"] = proc_run == 0
     print(json.dumps(result, indent=2))
     return 0 if result["reaction_present"] else 1
