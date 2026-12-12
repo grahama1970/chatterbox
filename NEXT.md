@@ -13047,4 +13047,25 @@ t
    THE DAY'S READOUT IS NOW AUTOMATIC: a scheduled one-shot reads scripts/watch_report.sh in 24 h and records what it
    finds here, so the item closes on evidence rather than on someone remembering. If the report says "not exercised",
    that is recorded as not exercised - never as a zero rate.
+   CLEAN BASELINE SET 2026-12-12 17:19, BECAUSE MY OWN TESTS WERE IN THE DAY LOG.
+     9 rows existed before the freeze: 8 from my testing between 16:52 and 16:56 (four of them with a bogus
+     playback_end of 0.0, logged by the pre-fix build) and 1 from my overlapping burst, which the service merged into
+     a single 10-playback session. Counting those as ordinary use would have reported a rate that described my
+     experiments.
+     preserved, not deleted   play-watch.pre-freeze-20261212T1719.jsonl (9 rows, intact)
+     live log                 play-watch.jsonl reset to empty at the freeze
+     filter                   play_watcher.py --report --since <ISO> now excludes pre-window rows and reports
+                              rows_excluded_before_since, so a rate cannot silently include test traffic; a row with
+                              no timestamp is excluded and counted (fail-closed), and an all-excluded window reports
+                              "not exercised" with null rates rather than 0.
+     service proof            a plain paplay AFTER the reset produced row 1 at 17:20:20, and
+                              `--report --since 2026-12-12T17:19` read it back as
+                              {"playbacks_observed": 1, "capture_attempts": 1, "rows_excluded_before_since": 0,
+                               "status": "exercised"} - so the service writes to the fresh log and the readout reads
+                              the right window.
+     scheduled readout        cron job chatterbox-347-day-readout (PgLdRbLSST), one-shot at 2026-12-13 17:19:03
+                              -05:00, appends the day's numbers here and only checks the item off if the day was
+                              exercised and the unit stayed up.
+   THE ITEM IS NOW WAITING ON ELAPSED TIME AND NOTHING ELSE. Every mechanism it measures is built, frozen, tested and
+   reporting; inventing a 24 h rate would be the fabrication this chain exists to prevent.
    the uptime numbers as the reason.
