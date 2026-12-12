@@ -208,7 +208,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     return 0
 
 
-def report(log_path: pathlib.Path) -> int:
+def report(log_path: pathlib.Path, since: str | None = None) -> int:
     """Rates, not counts. The day's question is: of the playbacks that happened, how many got a capture
     attempt, and of those attempts how many measured a reply. A log with no rows is "not exercised",
     never 0 %; an attempt with an invalid span is counted separately so it cannot pass as absence."""
@@ -216,6 +216,13 @@ def report(log_path: pathlib.Path) -> int:
         print(json.dumps({"log": str(log_path), "status": "no measurements yet"}, indent=2))
         return 1
     rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    excluded = 0
+    if since:
+        # A measurement window must be able to exclude rows written before it; otherwise a test playback
+        # counts as ordinary use and the rate describes my experiments instead of the day.
+        kept = [r for r in rows if str(r.get("at", "")) >= since]
+        excluded = len(rows) - len(kept)
+        rows = kept
     attempts = len(rows)
     playbacks = sum(int(r.get("playbacks_in_session") or 1) for r in rows)
     replies = sum(1 for r in rows if r.get("reaction_present"))
@@ -234,6 +241,7 @@ def report(log_path: pathlib.Path) -> int:
         "reply_rate_of_measured": round(replies / measured, 3) if measured else None,
         "first_attempt_at": rows[0]["at"] if rows else None,
         "last_attempt_at": rows[-1]["at"] if rows else None,
+        "since": since, "rows_excluded_before_since": excluded,
         "status": "exercised" if attempts else "not exercised",
     }, indent=2))
     return 0
@@ -249,9 +257,10 @@ def main(argv: list[str]) -> int:
                     default=OUT_ROOT / "play-watch.jsonl")
     ap.add_argument("--once", action="store_true", help="handle a single playback, then exit")
     ap.add_argument("--report", action="store_true", help="print capture/reply rates from the log and exit")
+    ap.add_argument("--since", help="ISO timestamp; only count log rows at or after it (excludes test traffic)")
     args = ap.parse_args(argv)
     if args.report:
-        return report(args.log)
+        return report(args.log, args.since)
     source = pick_microphone(args.source)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     print(f"[watch] microphone {source}; reply window {args.window:.0f}s; log {args.log}", flush=True)
