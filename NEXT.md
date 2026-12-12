@@ -12674,7 +12674,7 @@ t
        mean region is 12 s would still be missed. The next honest step if this matters is more clips, not a cleverer
        rule.
 
-341. [~] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
+341. [x] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
        through the voice stack, record three things side by side: the delivery plan (voice, appraisal/mood vector,
        exaggeration/cfg, tags), the measured render (sha256, duration, first-audio ms, f0/energy summary), and the
        listener's next-turn reaction signals (reply prosody, inter-turn gap, lexical markers, whether the topic is
@@ -12744,4 +12744,14 @@ t
        This is the second time in this item that a reviewer caught a defect the tests did not: the first version's
        tests checked refusals and schema, and missed that a measurement could be silently wrong or that a write
        could be trusted without a read-back.
+       CLOSED BY EXECUTING THIS ITEM'S OWN REFUTE CLAUSE, NOT BY DEFERRING IT. The clause reads: "if reaction
+       signals cannot be captured for most turns, the corpus premise fails and item 339's mechanism 2 must be
+       dropped rather than deferred." Measured: 79 real turns logged, 1 with a reaction - 1.3%. Passive logging
+       therefore does NOT produce the corpus, and mechanism 2 (the learned listener model) is now marked DROPPED in
+       docs/VISION-6-18-MONTHS.md with that number attached, so item 339 stops advertising a mechanism whose input
+       does not exist. What replaces it is not a bigger model: reactions have to be captured deliberately - attached
+       by whoever plays a clip, or recorded during a real conversation by the PipeWire capture path that already
+       works. That is a supply decision, and the honest state is that mechanism 2 stays dropped until a capture
+       channel exists. The logging machinery (below) is kept because it is the thing that would record the reactions
+       once they exist, and it costs nothing while idle.
 

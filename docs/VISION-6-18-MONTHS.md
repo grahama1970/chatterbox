@@ -84,6 +84,15 @@ time. What we would be building is the *calibration* layer, and that is narrower
 and more defensible than "we will collect the only corpus" — it also means the
 first six months are about one person's data, not thousands of strangers'.
 
+**MEASURED REFUTATION (2026-12-12) — mechanism 2 is DROPPED until reactions are captured deliberately.**
+The reaction logger was built and run against every real render this lane has produced: **79 turns logged, 1 with a
+listener reaction (1.3 %)**. The single reaction exists because a listener answered on the intercom channel; the other
+78 renders were played with nothing on this stack listening back. By this document's own refute clause ("if reaction
+signals cannot be captured for most turns, the corpus premise fails and mechanism 2 must be dropped rather than
+deferred"), mechanism 2 is dropped, not postponed. The replacement is a supply decision, not a model: reactions must
+either be attached by whoever plays a clip, or captured during a real conversation by the PipeWire path that already
+works. Until one of those exists, no amount of logging produces the corpus this mechanism needs.
+
 **What makes it hard beyond data:** the model must be *causally useful* — it has
 to predict counterfactuals ("had I said it flatter, would that have landed
 better?"), which requires traffic we do not naturally generate. Only deliberate
