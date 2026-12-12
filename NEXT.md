@@ -13118,6 +13118,9 @@ t
      4. attach built ReactionSignals without the transcript, so the words were measured and then silently dropped
         before storage - caught by a /query read-back showing transcript null.
    Tests: 17 passed (tests/test_reaction_capture.py 8 + tests/test_reaction_log.py 7 + 2 new here).
+   CORRECTION 2026-12-12 17:30: the 0.0 % above is ONE capture, not the path. A second room capture of a different
+   known sentence scored 66.7 % WER through the same rig, which fires this item's refute clause. Item 351 measures the
+   distribution and decides; until it does, "transcription works" should be read as "transcription works sometimes".
 
 349. [x] PUT THE WORDS TO WORK: SCORE A REACTION'S CONTENT, NOT JUST ITS PRESENCE
    WHY THIS IS NEXT. 348 closed the measurement gap: a reaction now has a transcript. Nothing yet reads it. The corpus
@@ -13151,7 +13154,7 @@ t
    cannot say whether the taxonomy fits real conversation - the refute condition ("most transcripts fall outside every
    rule") is undecidable at n=1. The next item carries that, and it needs transcripts, not code.
 
-350. [ ] THE WHOLE CHAIN, ONE COMMAND, WITH A REAL RECORDING
+350. [x] THE WHOLE CHAIN, ONE COMMAND, WITH A REAL RECORDING
    WHY THIS IS NEXT. Every link is proven separately: capture (344), detection (342), transcription (348), labelling
    (349), supervision (346). Nobody has run them in sequence as one operation, so the integration - arguments
    threading, log fields, label landing on the right row - is untested, and a break there is exactly what makes a
@@ -13165,3 +13168,36 @@ t
          one (e.g. no transcript when detection found no reply).
    REFUTE CONDITION. If the chain cannot be run as one command without manual repair between stages, then the corpus
    is an assembly of parts rather than a pipeline, and that is recorded as the state instead of being papered over.
+   RAN 2026-12-12 17:30:13 as one command, against a real recording played through the room.
+     receipt   /mnt/storage12tb/skills/chatterbox-speak/outputs/cycle-20261212T173013/receipt.json
+     stages    log -> capture -> detect+transcribe+file -> label -> readback, each named in the receipt
+     gap       1.581 s corrected (raw 1.799, rig latency 0.218) against 1.5 s by independent timestamps: +0.081 s
+     row       found in the read-back from the daemon, transcript and label columns present
+     chain     COMPLETE
+   THREE INTEGRATION DEFECTS THE SEPARATE TESTS COULD NOT HAVE CAUGHT, all fixed here:
+     1. the sink auto-pick chose an output the microphone cannot hear; the chain now PROBES candidate sinks with a
+        tone and keeps the first the mic registers;
+     2. the supervised watcher and the chain fought over one microphone, and the second recorder got silence - the
+        chain now stops the watcher for its run and starts it again on exit (which also keeps cycle playbacks out of
+        the day log);
+     3. a cached 150 ms probe tone survived a change to its duration, so every sink looked inaudible (0.0005 peak)
+        while the real pair measures 0.215 - the tone is regenerated every run.
+   A CHEAPER DEFECT ALSO FIXED: the first preflight accepted a sink on dynamic range alone, and a startup transient
+   gave 8.12 on a sink the mic could not hear; it now also requires a real level (peak >= 0.02).
+
+351. [ ] THE TRANSCRIPT IS NOT YET GOOD ENOUGH, AND THIS IS THE MEASUREMENT THAT DECIDES IT
+   WHY THIS IS NEXT, AND IT IS A CORRECTION TO ITEM 348. 348 reported 0.0 % word error and was checked off on that.
+   The chain run above produced, for the same speaker saying "When someone comes to you, they say, King, it's great,
+   the call's coming in. Yeah.":
+     transcript  "One cup's new, they say, Keegan, it's great. The core jet man. Yeah. You."
+     word error  10 edits over 15 words = 66.7 %
+   That is OUTSIDE 348's own 25 % bar, so 348's refute clause fires on a SECOND room capture: one good capture was
+   not evidence of a reliable path. The label also came out unlabelled, which is downstream of the same garbling.
+   WHAT "DONE" MEANS. Five or more known-text room captures through the same rig, each scored against its reference,
+   reporting median and worst WER and the conditions (peak level, gap). Then a decision, stated plainly:
+     - median WER <= 25 % -> transcripts are usable and the corpus can carry words;
+     - median WER > 25 %  -> the room path yields measurements without reliable content, and the corpus states that
+       limitation instead of storing garbled sentences as if they were what the person said.
+   REFUTE CONDITION. If no combination of level and distance brings median WER under 25 %, the room-transcription path
+   is closed (not deferred), transcripts are stored only from a clean capture (monitor or close mic), and 348's claim is
+   amended in place of the current text.
