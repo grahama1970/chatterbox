@@ -32,6 +32,11 @@ def main() -> int:
     ap.add_argument("--clips", nargs="+", required=True)
     ap.add_argument("--embedding-model", required=True)
     ap.add_argument("--out", default="heldout-summary.json")
+    ap.add_argument("--protocol", choices=["half", "first-turns"], default="half",
+                    help="half: enroll from first-half turns, score the second half (needs "
+                         "long clips); first-turns: enroll from each speaker's earliest turns, "
+                         "score turns starting after that (works on short clips)")
+    ap.add_argument("--enroll-seconds", type=float, default=10.0)
     args = ap.parse_args()
     os.chdir(args.dir)
     CLIPS = args.clips
@@ -64,15 +69,27 @@ def main() -> int:
                         "-i", f"{clip}_{spk}_half.txt", "-ar", "16000", "-ac", "1", out], check=True)
         return out
 
-    def der_frames(segs, turns, t0, t1, step=0.01):
+    def der_frames(segs, turns, t0, t1, step=0.01, restrict_to=None):
+        # `turns` = ground truth to score against; `restrict_to` = full RTTM. Frames whose
+        # speaker is deliberately not enrolled are SKIPPED, never counted as errors: a
+        # speaker with no first-half audio cannot be matched by any centroid, so counting
+        # him measures the protocol, not the method (it inflated a 20-minute clip to 0.4551).
+        scored = {t["speaker"] for t in turns}
+        del restrict_to
         n = int((t1 - t0) / step)
         def pick(t, seq):
             for x in seq:
                 if x["start"] <= t < x["end"]:
                     return x["speaker"]
             return None
-        G = [pick(t0 + i * step, turns) for i in range(n)]
-        P = [pick(t0 + i * step, segs) for i in range(n)]
+        G_all = [pick(t0 + i * step, turns) for i in range(n)]
+        P_all = [pick(t0 + i * step, segs) for i in range(n)]
+        keep = [i for i in range(n) if G_all[i] in scored]
+        G = [G_all[i] for i in keep]
+        P = [P_all[i] for i in keep]
+        n = len(keep)
+        if n == 0:
+            return 1.0
         counts = {}
         for a, b in zip(G, P):
             if b is None:
@@ -109,7 +126,26 @@ def main() -> int:
             per.setdefault(t["speaker"], []).append(t)
         enroll_clips = {}
         unenrollable = []
+        enroll_end = {}
         for spk, ts in per.items():
+            if args.protocol == "first-turns":
+                # For short clips the half-split leaves speakers with no first-half audio
+                # (only 6 of 128 real VoxConverse clips qualified), so enroll from each
+                # speaker's EARLIEST turns up to --enroll-seconds and score only turns that
+                # START after that enrollment ends. Leakage-free per speaker, works on clips
+                # where one person talks first for a minute.
+                used, acc = [], 0.0
+                for t in ts:
+                    if acc >= args.enroll_seconds:
+                        break
+                    used.append(t)
+                    acc += t["end"] - t["start"]
+                if acc < 0.5:
+                    unenrollable.append(spk)
+                    continue
+                enroll_end[spk] = used[-1]["end"]
+                enroll_clips[spk] = build_enroll(clip, spk, used)
+                continue
             # CLIP to the midpoint; never substitute a later turn. An earlier version fell
             # back to `ts[:1]`, which enrolled from a turn that straddled or lay wholly after
             # the midpoint - so the harness scored a speaker against audio it had enrolled
@@ -133,7 +169,13 @@ def main() -> int:
                         "--smooth", "--out", out], check=True, capture_output=True)
         d = json.load(open(out))
         segs = [{"start": s["start"], "end": s["end"], "speaker": s["speaker"]} for s in d["segments"]]
-        held = [t for t in turns if t["start"] >= mid and t["speaker"] in enroll_clips]
+        if args.protocol == "first-turns":
+            held = [t for t in turns if t["speaker"] in enroll_clips
+                    and t["start"] >= enroll_end[t["speaker"]]]
+            score_from = (max(enroll_end[t["speaker"]] for t in held) if held else total)
+        else:
+            held = [t for t in turns if t["start"] >= mid and t["speaker"] in enroll_clips]
+            score_from = mid
         # top-1 on held-out turns
         samples = D._load(Path(f"{clip}16k.wav"))
         ok = n = 0
@@ -146,8 +188,9 @@ def main() -> int:
             pred = max(centroids, key=lambda k: D._cos(e, centroids[k]))
             ok += pred == t["speaker"]
             n += 1
-        D_val = der_frames(segs, turns, mid, total)
-        rows.append({"clip": clip, "heldout_seconds": round(total - mid, 1),
+        enrolled_only = [t for t in turns if t["speaker"] in enroll_clips]
+        D_val = der_frames(segs, enrolled_only, score_from, total)
+        rows.append({"clip": clip, "heldout_seconds": round(total - score_from, 1),
                      "der": round(D_val, 4), "top1": round(ok / n, 3) if n else None,
                      "top1_turns": n, "split": d["auto_split"]["split"],
                  "unenrollable": unenrollable})

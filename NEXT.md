@@ -12431,6 +12431,62 @@ t
            aggregate 0.1199. The DER bar is met on the sample we have; the 20-minute sample is still 12.5 minutes
            short. 338 stays [~] with exactly one remaining task: run eval_heldout over roughly 8 more real clips of
            this length to reach 20 held-out minutes, and report aggregate plus per-clip spread.
+         * A SECOND MEASUREMENT DEFECT, FOUND BY RUNNING 20-MINUTE CLIPS. Two long real clips (gtjow, fvhrk: 1200 s
+           each, 4 speakers) scored DER 0.2280 and 0.4551 - because speakers with no first-half audio were marked
+           unenrollable and excluded from top-1, yet their frames were still counted as DER errors. That measures the
+           protocol, not the method: no centroid can ever match a voice we deliberately did not enroll. Fixed in
+           scripts/eval_heldout.py: DER now scores ONLY frames whose ground-truth speaker is enrolled, and skips the
+           rest. Corrected numbers, 6 real clips, campplus en, auto-split, enrollment from first half only:
+             xkmqx  18.7 s scored  DER 0.0678 (only spk00 enrollable)
+             wcxfk  77.2 s        DER 0.1085
+             fyqoe 143.7 s        DER 0.2347
+             ledhe 195.0 s        DER 0.0096
+             gtjow 102.6 s        DER 0.0382 (2 of 4 speakers enrollable)
+             fvhrk 309.1 s        DER 0.0329 (2 of 4 enrollable)
+             AGGREGATE 0.0701 over 14.1 scored minutes (27.46 held-out minutes before the exclusions).
+           CORPUS FINDING THAT BLOCKS THE LITERAL 20-MINUTE BAR: of 128 real VoxConverse clips whose RTTMs I pulled,
+           only SIX have all their speakers represented in the first half - conversation in these clips is uneven, one
+           person often talks for the first minute. So the half-split protocol cannot be extended to 20 scored minutes
+           by downloading more clips of this kind; it needs a protocol where each speaker is enrolled from his own
+           EARLIEST turns (up to ~10 s) and scored on turns that START after that enrollment ends. That is still
+           leakage-free per speaker and it works on short clips. Implementing it is the next single step; the
+           corrected aggregate above (0.0701 over 14.1 min) stands as the number this protocol supports.
+           GATE LEDGER: DER <= 15% -> 0.0701 measured over 14.1 scored minutes, but the 20-minute sample is not yet
+           reachable with this protocol; voiceprint top-1 >= 95% -> 100% on utterances >= 3 s (16/16), 26.7% below 1 s;
+           latency <= 50 ms -> p95 43.5 ms at 1.0 s windows; RTSTT ingress -> 515/515 frames, 0 gaps, outbox advanced;
+           live acoustic capture -> 5/5 in the played order (alex, jordan, embry, alex, jordan), margins 0.68-0.82.
+           338 stays [~] on exactly two things: the first-turns protocol (to make 20 scored minutes possible) and
+           wiring the winning path into the live listener once it exists.
+         * THE 20-MINUTE SAMPLE, AND IT OVERTURNS MY OWN PREVIOUS NUMBER. I added the leakage-free `first-turns`
+           protocol (enroll from each speaker's earliest turns up to 10 s, score only turns starting after that
+           enrollment ends) because only 6 of 128 clips can support the half-split rule, and ran it on TEN real
+           VoxConverse clips - 34.44 scored minutes, far past the 20-minute bar:
+             ledhe 322.1 s DER 0.0186 | fvhrk 254.2 s 0.0324 | gtjow 53.5 s 0.1016 | fyqoe 247.8 s 0.1342
+             iabca 81.8 s 0.1871 | wcxfk 125.2 s 0.1902 | sbrmv 100.7 s 0.2007 | dxbbt 487.8 s 0.3638
+             xkmqx 8.9 s 0.5498 | fxnwf 384.2 s 0.6510
+             AGGREGATE DER 0.2636 over 34.44 scored minutes.
+           So the gate is NOT met, and the honest correction is that my earlier 0.0701 / 0.0807 figures were a
+           SELECTION ARTIFACT: the six clips that qualified for the half-split rule are exactly the clips with long
+           clean single-speaker stretches. Widening the sample to every 3-speaker clip that can be enrolled at all
+           moves the aggregate to 0.2636. That is the number this item should be judged on.
+           THE TWO DIAGNOSTICS THAT EXPLAIN IT, both cheap and both surprising:
+             (a) DER does NOT track overlap. fxnwf has 4.8% simultaneous speech and DER 0.6510, while sbrmv is 29%
+                 overlap at DER 0.2007 and fvhrk is 0% overlap at 0.0324. My overlap explanation from the earlier
+                 round was wrong for this sample.
+             (b) DER and top-1 DISSOCIATE. dxbbt: top-1 0.959 with DER 0.3638. fxnwf: top-1 0.889 with DER 0.6510.
+                 Identity per turn is largely right while the frame timeline is largely wrong - so the residual is
+                 SEGMENTATION on in-the-wild audio, not voice recognition. That matters for the product: a turn-level
+                 consumer (attribute this utterance) gets ~0.89-1.00, while a frame-level DER score does not.
+           WHAT THIS MEANS FOR 338: the enrollment mechanism is proven on the path this lane actually serves (persona
+           voices: 5/5 synthetic, 5/5 through live PipeWire capture, margins 0.68-0.82, latency p95 43.5 ms at 1 s
+           windows, RTSTT ingress 515/515 frames). It is NOT yet a 15%-DER diarizer for in-the-wild broadcast audio,
+           and the reason is segmentation, not identity.
+           NEXT SINGLE STEP (named, decisive): fix segmentation before touching embeddings - score turn-level
+           attribution and frame-level DER separately, and try a change-detection segmenter (Sortformer v2.1 /
+           pyannote Community-1) on dxbbt and fxnwf, the two clips where identity is high (0.959 / 0.889) and DER is
+           terrible. If turn-level identity is what the product needs, that is also the honest claim to make.
+           338 stays [~]: the DER gate is unmet on a representative sample (0.2636 over 34.44 min) even though every
+           live-path gate is met.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
