@@ -13014,4 +13014,18 @@ t
    WHAT THIS ITEM STILL NEEDS: 24 hours of ordinary playback. Nothing in this lane can shorten that, and inventing a
    rate would defeat the measurement. The next move is to read scripts/watch_report.sh after the day, and if the
    restart count is non-zero, read play-watcher.log for the cause before quoting any number.
+   CLOCK STARTED 2026-12-12 17:02:52 EST ON A FROZEN BUILD, WHICH IS THE PRECONDITION FOR A VALID DAY.
+     build               play_watcher.py sha256 be70096d3f807914fc88e2c0a4eaf05b9d85ab80fd121e94764e88218495063f
+                         (landed 9280bf22 before the restart, so the unit runs committed code)
+     unit                active, NRestarts=1, and that restart was FORCED ON PURPOSE: I killed its pactl
+                         subscription child (pid 1623337) to prove the supervisor recovers. It came back as pid
+                         1635789 with zero orphaned recorders. That is the fix from the previous paragraph working:
+                         a dead subscription now exits(2) instead of leaving a live-but-deaf process holding the mic.
+     freeze              no further code changes to play_watcher.py until the day is read; any edit restarts the
+                         clock and makes the day measure a build that no longer exists
+     readout             scripts/watch_report.sh (unit state, restarts, uptime, linger, and rates) - verified against
+                         the live unit earlier today
+   NOT EXERCISED YET, AND THAT IS THE STATE: one ordinary playback has been logged, replies 0. The day's question -
+   does it notice every playback, does it stay up, what fraction of attempts measure a reply - needs 24 h of ordinary
+   use. Inventing numbers now would defeat the measurement this whole chain exists to make.
    the uptime numbers as the reason.
