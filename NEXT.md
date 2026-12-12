@@ -12621,3 +12621,32 @@ t
        measurement and missing ingredient; the composed capability; the four "what would have to be true" gates; the
        first legal step (log delivery plan + measured render + listener reaction for every turn already flowing, under
        existing privacy rules, before any model); and the verified Research anchors table.
+
+340. [ ] CLIP-LEVEL SPLITTER SELECTION: use the measurement, not a heuristic. Item 338 left this as a known limit
+       with a number attached: on dxbbt the auto-split selector declined (mean region < 20 s) and scored DER 0.3049,
+       while forcing change-point splitting on the SAME enrollment scored 0.0349 - an 8.7x difference decided by a
+       rule that consults nothing but mean region duration. The selector is the defect; the splitter works.
+       Work: replace the mean-region rule with a selector that measures the candidate configurations and picks one -
+       the two candidates are (a) no split, (b) split with confidence acceptance. A ground-truth-free criterion that
+       has already been observed to separate them: mean top-1/top-2 margin of the resulting regions, and the fraction
+       of probe windows whose best speaker disagrees with the region's majority. Decide on those, log the decision in
+       the receipt (as `auto_split` already does), and require the decision to be reproducible.
+       Gate: rerun scripts/eval_heldout.py over the same 10 clips and show aggregate DER at or below the current
+       0.1204 WITH dxbbt at or below 0.05 (currently 0.3049). Refute: if the selector picks "split" and a clip that
+       was previously at 0.018 (ledhe) regresses above 0.05, the criterion is not separating the cases and item 338's
+       per-clip spread is irreducible without a change-detection model (Sortformer v2.1 / pyannote Community-1), which
+       becomes the next item instead.
+
+341. [ ] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
+       through the voice stack, record three things side by side: the delivery plan (voice, appraisal/mood vector,
+       exaggeration/cfg, tags), the measured render (sha256, duration, first-audio ms, f0/energy summary), and the
+       listener's next-turn reaction signals (reply prosody, inter-turn gap, lexical markers, whether the topic is
+       reopened, whether the person stops). Nothing is predicted in this item; it only makes the corpus exist.
+       Constraint that decides the design: every field must live under the existing privacy rules and the persona's
+       own storage boundary, with no employer/client content, and a person must be able to read and delete their own
+       rows. Write path goes through the memory daemon, not a side file.
+       Gate: 100 real turns logged with all three sides present for at least 80 of them, and one read-back query that
+       answers "for turns where the delivery was {direct, low-arousal}, what did the next turn look like" without
+       hand-computed joins. Refute: if reaction signals cannot be captured for most turns (e.g. the listener's reply is
+       not on this stack), the corpus premise fails and item 339's mechanism 2 must be dropped rather than deferred.
+
