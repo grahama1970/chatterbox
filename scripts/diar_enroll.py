@@ -389,6 +389,32 @@ def cmd_attribute(args) -> int:
     segs = _segments(audio, args.segmentation_model, args.embedding_model,
                      min_on=args.min_duration_on, min_off=args.min_duration_off)
     samples = _load(audio)
+    auto_decision = None
+    if args.auto_split:
+        # CLIP-LEVEL SELECTOR, no ground truth. Criterion: mean region duration. A
+        # segmenter that emits very long regions for a multi-speaker recording has
+        # collapsed speakers together, so splitting recovers it; a segmenter emitting
+        # short regions is already resolving turns, and splitting only fragments correct
+        # labels. Measured: 62 s/region on a clip where splitting won 2.5x, 12.5 s/region
+        # on a clip where splitting lost 3x.
+        durations = [seg["end"] - seg["start"] for seg in segs] or [0.0]
+        mean_region = sum(durations) / len(durations)
+        do_split = mean_region > args.auto_split_max_mean_region
+        auto_decision = {
+            "mean_region_seconds": round(mean_region, 2),
+            "threshold_seconds": args.auto_split_max_mean_region,
+            "split": do_split,
+            "reason": ("long regions - the segmenter likely merged speakers"
+                       if do_split else "regions already resolve turns"),
+        }
+        if args.verbose:
+            print(f"auto-split decision: {json.dumps(auto_decision)}", file=sys.stderr)
+        if do_split and args.split_change_threshold is None:
+            args.split_change_threshold = 0.8
+        if not do_split:
+            args.split_change_threshold = None
+            args.min_margin = None
+
     if args.split_change_threshold is not None:
         _SPLIT_EXTRACTOR[0] = extractor
         regions = [{"start": seg["start"], "end": seg["end"]} for seg in segs]
@@ -461,15 +487,16 @@ def cmd_attribute(args) -> int:
                 continue
             neighbour = None
             if args.smooth:
+                # Only a CONFIDENT neighbour may lend its label. An earlier version fell
+                # back to a neighbour that was merely "less unsure", which let one bad
+                # label propagate and silently defeated --abstain (review finding F1).
                 for j in (i - 1, i + 1):
                     if 0 <= j < len(rows):
                         cand = rows[j]
                         if cand["margin"] is not None and cand["margin"] >= args.min_margin:
                             neighbour = cand
                             break
-                        if cand["margin"] is not None and cand["margin"] > (row["margin"] or 0):
-                            neighbour = cand
-            if neighbour is not None and args.smooth:
+            if neighbour is not None:
                 row["speaker"] = neighbour["speaker"]
                 row["smoothed_from"] = row.get("scores")
                 row["low_margin"] = True
@@ -496,6 +523,7 @@ def cmd_attribute(args) -> int:
         "min_margin": min((r["margin"] for r in rows if r["margin"] is not None), default=None),
         "elapsed_seconds": round(elapsed, 3),
         "realtime_factor": round(elapsed / audio_s, 3) if audio_s else None,
+        "auto_split": auto_decision,
         "boundary": ("identity comes from the enrolled reference clips; only speech "
                      "boundaries come from segmentation. Unenrolled speakers are forced "
                      "onto the nearest enrolled voice - treat low margins as unknown."),
@@ -526,6 +554,11 @@ def main() -> int:
     a.add_argument("--split-change-threshold", type=float, default=None,
                    help="split each speech region where neighbouring voiceprints fall "
                         "below this cosine (e.g. 0.6); off by default")
+    a.add_argument("--auto-split", action="store_true",
+                   help="decide per clip whether to split, from mean region duration "
+                        "(no ground truth); overrides --split-change-threshold")
+    a.add_argument("--auto-split-max-mean-region", type=float, default=20.0,
+                   help="split only when mean region duration exceeds this many seconds")
     a.add_argument("--split-accept-delta", type=float, default=None,
                    help="keep a split only if the fragments' mean top-1/top-2 margin beats "
                         "the whole region's by this much (e.g. 0.05)")

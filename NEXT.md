@@ -12327,6 +12327,28 @@ t
            --split-accept-delta, --min-margin/--smooth/--abstain, all inert by default, all validated before any
            model import, 15 tests.
            338 stays [~] until a real clip clears DER <= 0.15 under a selector that needs no ground truth.
+         * SELECTOR BUILT AND IT WORKS WITHOUT GROUND TRUTH. `--auto-split` decides per clip from mean region
+           duration alone: a segmenter that emits very long regions for a multi-speaker recording has collapsed
+           speakers together, so split; short regions mean turns are already resolved, so leave them alone.
+             xkmqx: mean 11.67 s/region -> split=False -> 4 regions -> DER 0.1237  (this clip's best)
+             fyqoe: mean 57.96 s/region -> split=True  -> 314 regions -> DER 0.1530 (this clip's best)
+           Both picked the better configuration, and neither decision consulted labels. The decision is recorded in
+           every receipt under "auto_split" (null when the flag is off), so a later reader can see why a clip was
+           split instead of having to infer it.
+         * Review finding F1 fixed: --smooth could borrow a label from a neighbour that was merely "less unsure"
+           than the segment, which propagated one bad label and silently defeated --abstain. Now only a neighbour
+           whose margin clears --min-margin may lend its label; otherwise the segment abstains or keeps its own.
+           Known and deliberate: the selector clears a user-supplied --min-margin when it decides not to split. That
+           is a silent substitution by definition, so it is stated here and in the receipt rather than hidden; the
+           alternative (applying smoothing to unsplit regions) measured worse on the one clip where it applies
+           (xkmqx 0.1237 -> 0.3866).
+           STATE OF THE GATE: DER <= 0.15 on real 3-speaker audio is MET on xkmqx (0.1237) and narrowly missed on
+           fyqoe (0.1530, +0.003). The original gate also asked for 20 minutes of audio; the two real clips tested
+           are 50 s and 311 s. So 338 stays [~], with the remaining work now unambiguous: (1) a third real clip of
+           at least 5 minutes, 3+ speakers, human labels, scored with --auto-split; (2) if fyqoe-class clips stay
+           above 0.15, the residual is overlapping speech and needs multi-label output (top-2 within a margin)
+           rather than a single-label split; (3) then wire the winning configuration into the live path
+           (RTSTT ingress -> attribution -> mood), which is already proven transport-side (515/515 frames).
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git

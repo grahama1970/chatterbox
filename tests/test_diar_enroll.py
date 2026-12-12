@@ -134,3 +134,12 @@ def test_smoothing_is_off_unless_asked():
     assert 'a.add_argument("--min-margin", type=float, default=None' in src
     assert 'a.add_argument("--smooth", action="store_true"' in src
     assert 'a.add_argument("--split-accept-delta", type=float, default=None' in src
+
+
+def test_smoothing_only_borrows_from_a_confident_neighbour():
+    """Reviewer finding F1: a merely 'less unsure' neighbour must not lend its label."""
+    src = SCRIPT.read_text()
+    assert "Only a CONFIDENT neighbour may lend its label" in src
+    assert 'if cand["margin"] is not None and cand["margin"] >= args.min_margin:' in src
+    # the old fallback that propagated low-confidence labels must be gone
+    assert 'if cand["margin"] is not None and cand["margin"] > (row["margin"] or 0):' not in src
