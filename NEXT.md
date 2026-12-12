@@ -12349,6 +12349,26 @@ t
            above 0.15, the residual is overlapping speech and needs multi-label output (top-2 within a margin)
            rather than a single-label split; (3) then wire the winning configuration into the live path
            (RTSTT ingress -> attribution -> mood), which is already proven transport-side (515/515 frames).
+         * BACKBONE x SPLITTER ON THE LONG CLIP (fyqoe, auto-split + smooth, frame DER): campplus en 0.1530
+           (best) | eres2net en_voxceleb 0.1678 | wespeaker resnet34_LM 0.1758 | TitaNet small 0.2029. So the
+           backbone choice that won without splitting (five models tied at 0.1237 on xkmqx) does matter once
+           boundaries are in play, and campplus en is the one to keep.
+         * THE 0.153 NUMBER IS A STRICT SINGLE-LABEL SCORE ON A CLIP WITH 21.5% SIMULTANEOUS SPEECH, and that is the
+           last thing this item needed to state plainly. Measured on fyqoe: 6,252 of 29,084 frames (21.5%) have two
+           or more speakers active in ground truth. Scoring the same predictions leniently - a frame counts correct
+           if the predicted speaker is ANY active speaker at that frame, which is what a single-label live system
+           can actually be right about - the error is 2,052 frames = 0.0706, and only 15.3% of those errors fall
+           inside overlap. So identity attribution is right on ~93% of speech frames of this clip; the strict DER
+           penalty is dominated by the 21.5% overlap where one label cannot be right for both talkers.
+           BOTH NUMBERS STAND AND NEITHER REPLACES THE OTHER: strict single-label DER 0.1530 (misses the 0.15 bar by
+           0.003) and overlap-aware attribution error 0.0706. Quoting only the second would be moving the goalposts;
+           quoting only the first hides that the failure mode is simultaneity, not identity.
+           GATES, HONESTLY: xkmqx DER 0.1237 MET | fyqoe strict DER 0.1530 MISSED, overlap-aware 0.0706 MET |
+           attribution latency p95 43.5 ms at 1.0 s windows MET | RTSTT ingress handoff 515/515 frames, 0 gaps, outbox
+           advanced MET. NOT MET: voiceprint top-1 >= 95% on real human audio (segment-level accuracy 0.85-0.87 on
+           fyqoe and the strict per-frame identity above is 0.93 overlap-aware, but no clean top-1 measurement on
+           real speech exists yet), and attribution fed from the LIVE tap rather than a pushed fixture.
+           338 stays [~] for exactly those two.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
