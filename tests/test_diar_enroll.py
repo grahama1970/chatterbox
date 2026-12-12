@@ -67,3 +67,37 @@ def test_stream_explains_the_container_owned_socket():
     src = SCRIPT.read_text()
     assert "container-owned" in src and "namespace" in src, \
         "the socket refusal must name the cause and the fix, not just fail"
+
+
+def test_stream_refuses_zero_window():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "stream", "--audio", "/nonexistent.wav",
+                           "--enroll", "a=/nonexistent.wav", "--window-seconds", "0"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "window-seconds" in proc.stderr
+
+
+def test_stream_refuses_missing_socket(tmp_path):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "stream", "--socket", "/tmp/definitely-absent.sock",
+                           "--enroll", f"a={clip}"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "socket not found" in proc.stderr
+
+
+def test_attribute_refuses_missing_ground_truth():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "attribute", "--audio",
+                           "/tmp/definitely-absent.wav", "--enroll", "a=/nonexistent.wav",
+                           "--ground-truth", "/tmp/absent.json"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "not found" in proc.stderr and "Traceback" not in proc.stderr
+
+
+def test_socket_read_is_bounded_in_bytes_not_only_time():
+    src = SCRIPT.read_text()
+    assert "max_bytes = int(SR * PCM16_BYTES_PER_SAMPLE * seconds)" in src
+    assert "min(65536, max_bytes - len(buf))" in src, \
+        "recv must be capped so a fast tap cannot grow the buffer without limit"

@@ -38,6 +38,7 @@ import wave
 from pathlib import Path
 
 SR = 16000
+PCM16_BYTES_PER_SAMPLE = 2
 DEFAULT_SEG = os.environ.get(
     "SHERPA_PYANNOTE_SEG",
     "/tmp/diar/sherpa-onnx-pyannote-segmentation-3-0/model.onnx")
@@ -58,7 +59,15 @@ def _load(path: Path) -> list[float]:
 
 
 def _extractor(emb_model: str):
-    import sherpa_onnx
+    try:
+        import sherpa_onnx
+    except ImportError as exc:
+        # A missing dependency is a refused request, not a traceback: the caller
+        # should learn what is missing and how this half still works without it.
+        print(f"refused: sherpa-onnx is not installed here ({exc}). "
+              f"Request validation still runs; run the model paths from the "
+              f"environment that has sherpa-onnx.", file=sys.stderr)
+        raise SystemExit(2)
     return sherpa_onnx.SpeakerEmbeddingExtractor(
         sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_model))
 
@@ -80,14 +89,15 @@ def _cos(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-def _segments(audio: Path, seg_model: str, *, min_on: float, min_off: float) -> list[dict]:
+def _segments(audio: Path, seg_model: str, emb_model: str, *,
+              min_on: float, min_off: float) -> list[dict]:
     """Speech regions only. Boundaries come from segmentation; identity is ours."""
     import sherpa_onnx
     cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
         segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
             pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
                 model=seg_model)),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=DEFAULT_EMB),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_model),
         clustering=sherpa_onnx.FastClusteringConfig(num_clusters=1, threshold=0.5),
         min_duration_on=min_on, min_duration_off=min_off)
     diar = sherpa_onnx.OfflineSpeakerDiarization(cfg)
@@ -123,17 +133,23 @@ def _read_file_pcm(audio: Path) -> bytes:
 
 
 def _read_socket_pcm(path: str, seconds: float) -> bytes:
-    """Drain a PCM tap for a bounded time. The tap is a stream, not a file."""
+    """Drain a PCM tap for a bounded TIME and a bounded BYTE COUNT.
+
+    The byte cap is not cosmetic: bounding only by time let a fast tap grow the buffer
+    to 2.8 GB in three seconds (measured by an independent reviewer), because the loop
+    had no upper bound on how much could arrive before the deadline.
+    """
     import socket
     import time as _t
+    max_bytes = int(SR * PCM16_BYTES_PER_SAMPLE * seconds)
     buf, deadline = bytearray(), _t.time() + seconds
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(max(0.2, min(2.0, seconds)))
     try:
         sock.connect(path)
-        while _t.time() < deadline:
+        while _t.time() < deadline and len(buf) < max_bytes:
             try:
-                data = sock.recv(65536)
+                data = sock.recv(min(65536, max_bytes - len(buf)))
             except socket.timeout:
                 break
             if not data:
@@ -146,6 +162,11 @@ def _read_socket_pcm(path: str, seconds: float) -> bytes:
     finally:
         sock.close()
     return bytes(buf)
+
+
+def _refuse(message: str) -> int:
+    print(message, file=sys.stderr)
+    return 2
 
 
 def cmd_stream(args) -> int:
@@ -169,13 +190,20 @@ def cmd_stream(args) -> int:
             return 2
         pairs.append((name.strip(), Path(path.strip())))
     if not pairs:
-        print("at least one --enroll NAME=PATH is required", file=sys.stderr)
-        return 2
+        return _refuse("at least one --enroll NAME=PATH is required")
+    if not (args.window_seconds > 0):
+        return _refuse(f"--window-seconds must be > 0 (got {args.window_seconds})")
+    if args.socket and not args.socket.strip():
+        return _refuse("--socket needs a path")
     for name, clip in pairs:
         if not clip.is_file():
             print(f"--enroll {name}: reference clip not found: {clip}", file=sys.stderr)
             return 2
     if args.socket:
+        if not Path(args.socket).exists():
+            return _refuse(f"--socket not found: {args.socket}")
+        if not (args.seconds > 0):
+            return _refuse(f"--seconds must be > 0 (got {args.seconds})")
         pcm = _read_socket_pcm(args.socket, args.seconds)
         source = f"socket:{args.socket}"
     else:
@@ -268,15 +296,23 @@ def cmd_attribute(args) -> int:
             print(f"--enroll {name}: reference clip not found: {clip}", file=sys.stderr)
             return 2
 
+    truth_doc = None
+    if args.ground_truth:
+        if not args.ground_truth.is_file():
+            return _refuse(f"--ground-truth not found: {args.ground_truth}")
+        try:
+            truth_doc = json.loads(args.ground_truth.read_text())
+        except json.JSONDecodeError as exc:
+            return _refuse(f"--ground-truth is not valid JSON: {exc}")
+
     extractor = _extractor(args.embedding_model)
     enroll: dict[str, list[float]] = {}
     for name, path in pairs:
         enroll[name] = _embed(extractor, _load(path))
 
     t0 = time.time()
-    segs = _segments(audio, args.segmentation_model,
+    segs = _segments(audio, args.segmentation_model, args.embedding_model,
                      min_on=args.min_duration_on, min_off=args.min_duration_off)
-    truth_doc = json.loads(args.ground_truth.read_text()) if args.ground_truth else None
     samples = _load(audio)
     rows, correct, scored = [], 0, 0
     for seg in segs:

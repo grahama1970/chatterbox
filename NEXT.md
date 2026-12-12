@@ -12219,6 +12219,26 @@ t
            per-window latency, not a claim about the model.
            CAVEAT STATED IN THE RECEIPT: fixed windows are not speech boundaries. This proves the live-path latency
            and the identity lookup; it does not prove segmentation quality (that is the `attribute` subcommand).
+         * REALTIMESTT HANDOFF PROVEN ON THE REAL INGRESS (2026-12-12). The socket is NOT a tap consumers subscribe
+           to - it is an INGRESS: senders push `embry.pcm_frame.v1` frames (512 samples, canonical JSON header,
+           crc32 per frame) and the runtime acks every 32 frames. Pushed our 16.5 s clip through it from inside the
+           container at real-time pacing: 515/515 frames accepted, frame_count 515, last_sequence 515,
+           gap_count 0, sample_gap_count 0, and the listener's outbox advanced (delivered_count 2).
+           One finding from the close: an abrupt sender close is recorded as
+           `ConnectionResetError:[Errno 104] Connection reset by peer` in pcm.last_error even though every frame was
+           consumed - a sender should half-close, and the runtime should distinguish "peer closed after the last
+           frame" from a genuine reset. Also: because the socket is ingress-only, a consumer cannot tap it; the room
+           must either get a runtime-side fanout or capture in parallel from the same PipeWire source.
+         * INDEPENDENT REVIEW FOUND THREE REAL DEFECTS IN WHAT I LANDED, ALL FIXED (deepseek reviewer, 11 tests pass):
+           (a) the socket read was bounded in TIME only - a fast tap reached 2.8 GB RSS in 3 s and ran far past
+               --seconds; now bounded in bytes as well (`max_bytes = SR*2*seconds`, recv capped);
+           (b) `--window-seconds 0`, a missing `--socket`, and a missing `--ground-truth` raised tracebacks; all are
+               now exit-2 refusals checked BEFORE any sherpa import, and a missing sherpa-onnx is itself a named
+               refusal rather than a traceback;
+           (c) `_segments` hardcoded the default embedding model, silently ignoring `--embedding-model`; threaded.
+           Worth recording: the first review PASSED the refusals but the second found the memory hole - the buffer
+           bound was invisible to a test that only checks exit codes, which is why the fix ships a test that asserts
+           the byte cap exists rather than a test that the read "works".
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
