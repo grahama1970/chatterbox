@@ -16,6 +16,17 @@ systemctl --user show "$UNIT" -p NRestarts --value 2>/dev/null | sed 's/^/restar
 systemctl --user show "$UNIT" -p ActiveEnterTimestamp --value 2>/dev/null | sed 's/^/since  : /'
 systemctl --user show "$UNIT" -p MainPID --value 2>/dev/null | sed 's/^/pid    : /'
 echo "linger : $(loginctl show-user "$USER" -p Linger --value 2>/dev/null)"
+# "Process alive but not subscribed" is a failure mode the unit cannot show on its own: systemd reports
+# active while the watcher is deaf. Check for the pactl child, and say DEAF rather than healthy.
+PID=$(systemctl --user show "$UNIT" -p MainPID --value 2>/dev/null)
+SUB=$(pgrep -P "$PID" -a 2>/dev/null | grep -c "pactl subscribe" || true)
+if [[ "$(systemctl --user is-active "$UNIT" 2>/dev/null)" == active && "${SUB:-0}" -ge 1 ]]; then
+  echo "health : HEALTHY (subscribed, ${SUB} pactl child)"
+elif [[ "${SUB:-0}" -ge 1 ]]; then
+  echo "health : running-but-not-a-unit"
+else
+  echo "health : DEAF - active but no pactl subscription; it is not noticing playbacks"
+fi
 echo
 echo "== captured =="
 python3 "$HERE/play_watcher.py" --report --log "$LOG"

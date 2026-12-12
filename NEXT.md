@@ -13038,4 +13038,13 @@ t
    So the mechanism the day will measure notices every playback it was given, including overlapping ones, and the
    day log itself still holds only the service's own traffic. What remains is exactly what the item says: elapsed
    time. The unit has been up on the frozen build since 17:02:52 and the readout is scripts/watch_report.sh.
+   READOUT HARDENED 2026-12-12: watch_report.sh now asserts SUBSCRIPTION HEALTH, because "systemd says active" and
+   "the watcher is noticing playbacks" are different facts. It prints
+     health : HEALTHY (subscribed, 1 pactl child)
+   against the live unit, and prints DEAF when the unit is active with no pactl child. Proven both ways: killing a
+   scratch watcher's subscription made it exit with "subscription closed; exiting so the supervisor restarts" rather
+   than staying alive and deaf.
+   THE DAY'S READOUT IS NOW AUTOMATIC: a scheduled one-shot reads scripts/watch_report.sh in 24 h and records what it
+   finds here, so the item closes on evidence rather than on someone remembering. If the report says "not exercised",
+   that is recorded as not exercised - never as a zero rate.
    the uptime numbers as the reason.
