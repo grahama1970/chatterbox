@@ -13028,4 +13028,14 @@ t
    NOT EXERCISED YET, AND THAT IS THE STATE: one ordinary playback has been logged, replies 0. The day's question -
    does it notice every playback, does it stay up, what fraction of attempts measure a reply - needs 24 h of ordinary
    use. Inventing numbers now would defeat the measurement this whole chain exists to make.
+   NOTICE-RATE VALIDATED 2026-12-12 ON A SEPARATE LOG, so the day's rate is not polluted by a test:
+     playbacks played      10 (6 sequential at 3.1 s each, then 4 fired 0.8 s apart so they overlapped)
+     playbacks observed    10 (records: 6 sessions with playbacks_in_session=1, then 1 session with
+                           playbacks_in_session=4 - the burst merged into one capture, which is correct)
+     playback_end          ~3.05 s per sequential clip (the clip is 3.10 s), 5.484 s for the merged burst
+     invalid spans         0
+     orphaned recorders    0
+   So the mechanism the day will measure notices every playback it was given, including overlapping ones, and the
+   day log itself still holds only the service's own traffic. What remains is exactly what the item says: elapsed
+   time. The unit has been up on the frozen build since 17:02:52 and the readout is scripts/watch_report.sh.
    the uptime numbers as the reason.
