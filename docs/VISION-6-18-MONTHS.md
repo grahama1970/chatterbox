@@ -31,8 +31,13 @@ warm, so first audio drops toward the measurement floor instead of the render
 floor.
 
 **Existing analogues:** speculative decoding in text LLMs; Moshi's continuous
-generation loop; streaming TTS chunking. Nothing combines it with *dialogue
-branch selection*.
+generation loop; streaming TTS chunking. The closest deployed instance is now
+MoshiRAG's *pre-RAG content* (Kyutai, arXiv 2604.12928): the model speaks a
+coarse answer and filler ("let me check that for you") **before** retrieval
+returns, so the audio is already playing while the work completes. That is
+speculative speech with a warm branch in production. What nobody has published
+is branch selection keyed on a *predicted dialogue continuation* — several
+candidate openings rendered, one chosen at end-of-turn.
 
 **Why not now:** each candidate costs a render and a slot in the voice
 conditioning cache (currently 8 entries, 4 voices). Three branches × several
@@ -44,6 +49,11 @@ discard, and the cost/latency tradeoff inverts.
 **Refuting measurement:** on 200 real turns, does a 3-branch predictor put the
 chosen branch in the top-1 more than 60 % of the time, and does that beat the
 no-branch baseline on p95 time-to-first-audio? Below 60 %, branching is a tax.
+For the predictor itself, DualTurn (arXiv 2603.08216) is the method to beat: it
+learns turn-taking by generative pretraining on dual-channel conversational
+audio with no silence timeouts, and TurnBench (arXiv 2608.25218) is the scoring
+surface — 154 dyadic conversations, ~30 h, 106 speakers, triple-annotated for
+end-of-turn and interruption, reported as AUC over per-frame probabilities.
 
 ### 2. A learned listener model (theory of mind, computationally)
 
@@ -52,13 +62,27 @@ emotion should I convey" but "what will this sentence do to them, given what I
 remember about them". The agent then picks the variant whose predicted effect
 matches the intended effect (repair, de-escalate, celebrate, set a boundary).
 
-**Why this is the real 6-18 month item:** there is no public dataset of
-"utterance emotion → listener's measured reaction" at conversational granularity.
-We would have to build it from our own conversations: reaction signals are
-cheap and continuous (voice prosody of the reply, inter-turn gap, lexical
-markers, whether the next turn re-opens the same topic, whether the human leaves).
-That corpus is the moat, and it takes months of real use to reach a size where a
-small model beats a hand-written policy.
+**Why this is the real 6-18 month item — corrected 2026-12-12, and the correction
+matters:** an earlier draft of this document claimed there is *no* public dataset
+of utterance→listener-reaction at conversational granularity. **That is false.**
+A verified sweep found several, and the honest claim is narrower and stronger:
+
+| corpus | what it actually measures | why it is not what we need |
+|---|---|---|
+| OMG-Empathy (arXiv 1812.04891) | listener empathic response over time, frame-level, actor tells a scripted story to a naive listener | scripted stories, 10 listeners, no real stakes, no counterfactuals |
+| Ide & Kawahara (arXiv 2205.11867) | every utterance annotated with *expressed* and *experienced* emotion (Plutchik) | text-level labels, not measured reaction; no prosody or timing |
+| Ortega et al. (arXiv 2304.04472/04478), Ruede et al. | backchannel prediction: SwDA, GECO, Switchboard (~61k BC instances over 260 h) | tells you *when* someone says "uh-huh", not how they took the sentence |
+| AliCHI (arXiv 2212.05489) | 635 sessions, 52 h, 200 participants, multimodal face-to-face | general conversation acts, no affect-reaction pairing per utterance |
+| TurnBench (arXiv 2608.25218) | end-of-turn / interruption events, 154 dyads, ~30 h | timing only — no affective response |
+| BAEmpEval (2026) | 5,436 dialogue pairs judging empathetic response quality | judges responses; does not supply per-person reaction targets |
+
+So the moat is **not** reaction data in the abstract — it is **per-person,
+real-stakes, prosody-and-timing-measured, counterfactually-explored** reaction
+data. Every public corpus above is at least one of: scripted, text-labelled,
+restricted to backchannel timing, or single-shot rather than per-person over
+time. What we would be building is the *calibration* layer, and that is narrower
+and more defensible than "we will collect the only corpus" — it also means the
+first six months are about one person's data, not thousands of strangers'.
 
 **What makes it hard beyond data:** the model must be *causally useful* — it has
 to predict counterfactuals ("had I said it flatter, would that have landed
@@ -71,7 +95,10 @@ answer to a real person.
 predicted reaction correlate with the observed reaction at r > 0.35 with a
 rank-consistent sign, and does delivery selected by the model beat delivery
 selected by our current rules on blind human preference? Below that, the model
-is a horoscope with a tensor shape.
+is a horoscope with a tensor shape. Two public baselines must be beaten before
+that claim is even interesting: OMG-Empathy's temporal LSTM (arXiv 1812.04891)
+and BAEmpEval's empathetic-judgment scores, which is where a "we built a
+listener model" result would otherwise be re-deriving 2018 work on nicer audio.
 
 ### 3. Per-person affect calibration
 
@@ -122,8 +149,10 @@ months: not model capability, but corpus, calibration and safety.
 
 ## What would have to be true
 
-1. **A reaction corpus** — 10k+ real turns with measurable listener response.
-   Without it, mechanism 2 does not exist and the composition collapses.
+1. **A reaction corpus** — 10k+ real turns with measurable listener response,
+   per person, real stakes, with the delivery that produced each response
+   recorded. Public corpora cover the *generic* reaction case (see the table in
+   mechanism 2) but not this, which is why the corpus is still work.
 2. **A cheap branch predictor** — better than 60 % top-1 at a cost that does not
    invert the latency budget.
 3. **An inspectable affect profile** — a person can read and correct what the
@@ -147,3 +176,28 @@ answer is no, this whole document is wrong, and we will know cheaply.
 
 If the answer is yes, the rest is engineering — and it is the only path I can see
 to a local voice agent that is not merely fast and expressive, but *attuned*.
+
+---
+
+## Research anchors (verified 2026-12-12)
+
+Every source below was checked against the live record on 2026-12-12, with the
+one fact that changes something in this document. Anything unverified is marked
+as such rather than cited.
+
+| source | verified fact | what it changes here |
+|---|---|---|
+| Full-Duplex-Bench-v3, arXiv 2604.04847 (NTU; code+data public) | real human audio annotated for five disfluency categories, multi-step tool use; six duplex configs scored | gives us a public *disfluency* benchmark; our latency numbers are not comparable to a benchmark that scores tool use under disfluency until we run it |
+| PersonaPlex, arXiv 2602.06053 (NVIDIA; code public) | duplex speech-to-speech with hybrid role+text prompts and voice conditioning | this is the seat our stack already sits in; the proposal must not pretend persona control is the novelty |
+| NemotronLabs VoiceChat, arXiv 2609.21967 | open full-duplex speech-to-speech with tool calling | an open-weight competitor to the composition; "nobody has this" claims must be about *attunement*, not duplex+tools |
+| TurnBench, arXiv 2608.25218 (Sesame; data public) | 154 dyadic conversations, ~30 h, 106 speakers, triple-annotated EOT/INT, scored as AUC | the turn-timing *data* problem is solved; mechanism 1 must be benchmarked against this, not against our own fixtures |
+| DualTurn, arXiv 2603.08216 (Interspeech 2026) | turn-taking learned by generative pretraining on dual-channel audio, no silence timeouts, runs on CPU | the branch predictor has a published recipe; our 60 % top-1 gate is a *deployment* bar, not a research question |
+| X-Talk, arXiv 2512.18706 | modular cascade (VAD/enhancement/ASR + LLM + TTS) argued to reach sub-second latency | refutes any claim that end-to-end duplex is required for responsiveness — our cascade is a defensible architecture, not a legacy compromise |
+| MoshiRAG, arXiv 2604.12928 (Kyutai) | async retrieval; speaks coarse answer + filler *before* retrieval completes ("pre-RAG content") | speculative speech already ships; mechanism 1's novelty is branch selection on predicted dialogue, not speaking-before-knowing |
+| OMG-Empathy (1812.04891), Ide & Kawahara (2205.11867), Ortega (2304.04472), Ruede (Switchboard), AliCHI (2212.05489), BAEmpEval (2026) | public utterance→listener-reaction and backchannel corpora exist, at 30-260 h scale | the moat claim in mechanism 2 was wrong and is rewritten above; the moat is per-person calibration, not reaction data |
+
+Sweep method: web search over the named identifiers plus independent searches for
+listener-reaction and backchannel corpora; each row's fact was read from the
+paper page, the project page, or the repository listing. The `$ingest-youtube`
+and `$dogpile` extensions named in the queue item were not run this round — no
+talk was cited, so none is claimed.

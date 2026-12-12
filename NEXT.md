@@ -12572,7 +12572,7 @@ t
            - so clip-level selection of splitting is still heuristic; and speakers with no clean enrollment audio
            cannot be enrolled at all (reported as unenrollable rather than guessed).
 
-339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
+339. [x] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
        repos, arxiv papers" and "ingest-youtube"). Delivered as docs/VISION-6-18-MONTHS.md: branch pre-rendering of
        candidate openings, a LEARNED LISTENER MODEL that predicts how this person will take a delivery, per-person affect
@@ -12585,3 +12585,39 @@ t
        PersonaPlex (2602.06053), NemotronLabs VoiceChat (2609.21967), TurnBench (2608.25218), DualTurn (2603.08216),
        X-Talk (2512.18706), MoshiRAG; plus $dogpile / $brave-search sweeps and YouTube talks via the $ingest-youtube lane
        (transcripts into the local library) for anything newer than the last sweep.
+       VERIFIED AND CORRECTED 2026-12-12. The document now carries a Research anchors table where every
+       named source was checked against the live record, with the ONE fact that changes this document:
+         * Full-Duplex-Bench-v3 (2604.04847) is real and public: real human audio with five disfluency categories
+           plus multi-step tool use, six duplex configs scored. Consequence: our latency figures are not comparable
+           to a published benchmark until we run it - noted, not claimed.
+         * PersonaPlex (2602.06053) is real with public code: duplex speech-to-speech with hybrid role+text prompts.
+           Consequence: persona/voice control is our seat, not our novelty.
+         * NemotronLabs VoiceChat (2609.21967) is real: open full-duplex speech-to-speech WITH tool calling.
+           Consequence: duplex+tools is no longer a differentiator; attunement has to be.
+         * TurnBench (2608.25218) is real and public: 154 dyadic conversations, ~30 h, 106 speakers, triple-annotated
+           end-of-turn/interruption, scored as AUC. Consequence: the turn-timing DATA problem is solved, so
+           mechanism 1 must be scored against TurnBench rather than our own fixtures.
+         * DualTurn (2603.08216, Interspeech 2026) is real: turn-taking learned from dual-channel pretraining with no
+           silence timeouts, CPU-capable. Consequence: the branch predictor has a published recipe; the 60% top-1
+           bar is a deployment gate, not a research question.
+         * X-Talk (2512.18706) is real: modular cascade argued to reach sub-second latency. Consequence: it refutes
+           any claim that end-to-end duplex is required, which makes our cascade a defensible architecture.
+         * MoshiRAG (2604.12928) is real: asynchronous retrieval that speaks filler/coarse answer ("pre-RAG
+           content") before retrieval returns. Consequence: speculative speech already ships; mechanism 1's novelty
+           narrows to branch selection on predicted dialogue.
+         * THE MOAT CLAIM WAS WRONG AND IS REWRITTEN. The earlier draft said no public utterance->listener-reaction
+           corpus existed. It does: OMG-Empathy (1812.04891, frame-level empathic response over time, actor telling
+           scripted stories to naive listeners), Ide & Kawahara (2205.11867, every utterance annotated with expressed
+           AND experienced emotion), Ortega (2304.04472/04478) and Ruede on SwDA/GECO/Switchboard (~61k backchannel
+           instances over 260 h), AliCHI (2212.05489, 635 sessions / 52 h / 200 participants), BAEmpEval (2026, 5,436
+           dialogue pairs judging empathetic response). Each is scripted, or text-labelled, or backchannel-timing
+           only, or single-shot rather than per-person over time - so the honest moat is PER-PERSON CALIBRATION from
+           real stakes, not "we will collect the only reaction corpus". The document states this explicitly, with the
+           comparison table, and names the two public baselines any listener-model result must beat first.
+       NOT RUN, AND SAID SO IN THE DOCUMENT: $dogpile and $ingest-youtube. The sweep was web search over the named
+       identifiers plus independent searches for listener-reaction and backchannel corpora (all eight arXiv IDs in
+       the queue item resolved to real papers); no talk was ingested and none is cited.
+       Deliverable: docs/VISION-6-18-MONTHS.md, 203 lines - four mechanisms each with mechanism, refuting
+       measurement and missing ingredient; the composed capability; the four "what would have to be true" gates; the
+       first legal step (log delivery plan + measured render + listener reaction for every turn already flowing, under
+       existing privacy rules, before any model); and the verified Research anchors table.
