@@ -101,3 +101,20 @@ def test_socket_read_is_bounded_in_bytes_not_only_time():
     assert "max_bytes = int(SR * PCM16_BYTES_PER_SAMPLE * seconds)" in src
     assert "min(65536, max_bytes - len(buf))" in src, \
         "recv must be capped so a fast tap cannot grow the buffer without limit"
+
+
+def test_split_threshold_out_of_range_is_refused():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "attribute", "--audio", "/nonexistent.wav",
+                           "--enroll", "a=/nonexistent.wav", "--split-change-threshold", "0"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "split-change-threshold" in proc.stderr
+
+
+def test_split_win_shorter_than_hop_is_refused():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "attribute", "--audio", "/nonexistent.wav",
+                           "--enroll", "a=/nonexistent.wav", "--split-change-threshold", "0.8",
+                           "--split-hop", "0.7", "--split-win", "0.3"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "--split-win" in proc.stderr

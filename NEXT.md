@@ -12283,6 +12283,26 @@ t
            backbone. $ops-runpod is available if the local A5000 cannot hold the model; $ops-huggingface covers the
            model fetch and its receipts. Success = fyqoe DER <= 0.15 with confusion as the dominant residual.
            GATE STATUS: met on xkmqx (0.1237), not met on fyqoe (0.3869). 338 stays [~].
+         * CHANGE-POINT SPLITTING: THE CONFUSION LEVER WORKS, GATE ALMOST MET. Rather than installing a multi-GB
+           NeMo stack, I attacked the measured residual directly: within each speech region, probe the voiceprint
+           every 0.35 s (0.7 s window) and split wherever the cosine between neighbouring probes drops below a
+           threshold. This is `--split-change-threshold` (plus `--split-hop/--split-win`), and it converts the
+           region-based label problem into a segmentation problem the voiceprints can actually answer.
+           On fyqoe (311 s, 3 real speakers), campplus en backbone, frame-level DER:
+             no split                                       DER 0.3869   (5 regions, confusion 10,688)
+             split th 0.5 / 0.6 / 0.7 / 0.8 / 0.85          0.1721 / 0.1746 / 0.1688 / 0.1636 / 0.1715
+             split th 0.8 with hop 0.2 / hop 0.15           0.1687 / 0.1763
+           BEST: threshold 0.8, hop 0.35, win 0.7 -> DER 0.1636 from 0.3869 (2.4x better), 314 regions,
+           residual {miss 329, false-alarm 299, confusion 4130 frames}. Segment accuracy 0.40 -> 0.85.
+           GATE STATUS: still 0.0136 above the 0.15 bar on this clip; xkmqx stays at 0.1237 with strong backbones.
+           What is left in the residual is now boundary error and genuinely overlapping speech, not identity.
+           NEXT LEGAL MOVES, in order of expected value: (1) refine boundaries with a two-pass split (coarse pass at
+           th 0.8, then a second pass inside each new region at finer hop); (2) overlapping-speech handling - the
+           residual confusion is concentrated where two people talk at once, which no single-label split can fix, so
+           multi-label assignment (top-2 when the second score is within a margin) is the honest answer; (3) only
+           then a heavier change-detection model (Sortformer v2.1 / pyannote Community-1) if the two-pass version
+           stalls - $ops-runpod if it does not fit locally, $ops-huggingface for the fetch.
+           338 stays [~] until a real clip clears DER <= 0.15.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git

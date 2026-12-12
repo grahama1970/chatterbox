@@ -164,6 +164,45 @@ def _read_socket_pcm(path: str, seconds: float) -> bytes:
     return bytes(buf)
 
 
+def _split_on_change(samples: list[float], start: float, end: float,
+                     *, threshold: float, hop: float = 0.35,
+                     win: float = 0.7, min_len: float = 0.7) -> list[tuple[float, float]]:
+    """Split one speech region where the VOICEPRINT changes.
+
+    The measured failure this addresses: region-based segmentation emits one label for a
+    stretch in which two people alternate, so the label is wrong for however long the
+    other person talks (on a real broadcast clip that was 10,688 of 11,252 error frames,
+    with miss/false-alarm near zero). Detecting the change point - a cosine drop between
+    neighbouring windows - splits exactly those regions.
+    """
+    if end - start < min_len * 2:
+        return [(start, end)]
+    marks = []
+    t = start
+    prev = None
+    while t + win <= end:
+        seg = samples[int(t * SR):int((t + win) * SR)]
+        if len(seg) < SR // 2:
+            break
+        cur = _embed(_SPLIT_EXTRACTOR[0], seg)
+        if prev is not None and _cos(prev, cur) < threshold:
+            marks.append(t + win / 2)
+        prev = cur
+        t += hop
+    if not marks:
+        return [(start, end)]
+    bounds = [start]
+    for m in marks:
+        if m - bounds[-1] >= min_len:
+            bounds.append(m)
+    bounds.append(end)
+    return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)
+            if bounds[i + 1] - bounds[i] >= min_len]
+
+
+_SPLIT_EXTRACTOR: list = [None]
+
+
 def _refuse(message: str) -> int:
     print(message, file=sys.stderr)
     return 2
@@ -286,6 +325,16 @@ def cmd_attribute(args) -> int:
               "needs the centroids it is attributing to", file=sys.stderr)
         return 2
 
+    if args.split_change_threshold is not None:
+        if not (0.0 < args.split_change_threshold <= 1.0):
+            return _refuse(f"--split-change-threshold must be in (0, 1] "
+                           f"(got {args.split_change_threshold})")
+        if not (args.split_hop > 0 and args.split_win > 0):
+            return _refuse(f"--split-hop and --split-win must be > 0 "
+                           f"(got {args.split_hop}, {args.split_win})")
+        if args.split_win < args.split_hop:
+            return _refuse("--split-win must be >= --split-hop")
+
     # Shape validated above (no I/O); now the files. Still before any model import.
     audio = Path(args.audio)
     if not audio.is_file():
@@ -314,6 +363,17 @@ def cmd_attribute(args) -> int:
     segs = _segments(audio, args.segmentation_model, args.embedding_model,
                      min_on=args.min_duration_on, min_off=args.min_duration_off)
     samples = _load(audio)
+    if args.split_change_threshold is not None:
+        _SPLIT_EXTRACTOR[0] = extractor
+        split = []
+        for seg in segs:
+            split.extend({"start": a, "end": b} for a, b in _split_on_change(
+                samples, seg["start"], seg["end"],
+                threshold=args.split_change_threshold,
+                hop=args.split_hop, win=args.split_win))
+        if args.verbose:
+            print(f"split {len(segs)} -> {len(split)} regions", file=sys.stderr)
+        segs = split
     rows, correct, scored = [], 0, 0
     for seg in segs:
         region = samples[int(seg["start"] * SR):int(seg["end"] * SR)]
@@ -378,6 +438,14 @@ def main() -> int:
     a.add_argument("--embedding-model", default=DEFAULT_EMB)
     a.add_argument("--min-duration-on", type=float, default=0.2)
     a.add_argument("--min-duration-off", type=float, default=0.25)
+    a.add_argument("--split-change-threshold", type=float, default=None,
+                   help="split each speech region where neighbouring voiceprints fall "
+                        "below this cosine (e.g. 0.6); off by default")
+    a.add_argument("--split-hop", type=float, default=0.35,
+                   help="seconds between voiceprint probes when splitting on change")
+    a.add_argument("--split-win", type=float, default=0.7,
+                   help="probe window in seconds when splitting on change")
+    a.add_argument("--verbose", action="store_true")
     a.add_argument("--out", type=Path)
     a.set_defaults(func=cmd_attribute)
 
