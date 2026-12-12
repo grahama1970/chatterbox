@@ -117,6 +117,12 @@ def _post(path: str, payload: dict, timeout: float = 30.0) -> dict:
 def _measure(wav: Path, first_audio_ms: float | None = None) -> RenderMeasurement:
     with wave.open(str(wav), "rb") as w:
         sr, n = w.getframerate(), w.getnframes()
+        width, channels = w.getsampwidth(), w.getnchannels()
+        if width != 2 or channels != 1:
+            raise SystemExit(
+                f"{wav}: unsupported PCM layout ({width * 8}-bit, {channels} channel(s)). "
+                f"This logger measures 16-bit mono; converting is the caller's job because "
+                f"silently rescaling would invent an RMS that does not match the file.")
         raw = w.readframes(n)
     import array
     samples = array.array("h")
@@ -209,7 +215,16 @@ def cmd_attach(args: argparse.Namespace) -> int:
     doc = {k: v for k, v in existing.items() if not k.startswith("_") or k == "_key"}
     doc["reaction"] = reaction.model_dump()
     doc.setdefault("_key", _key(args.turn_id))
-    print(json.dumps(_post("/store", {"collection": COLLECTION, "document": doc}), indent=2)[:1200])
+    stored = _post("/store", {"collection": COLLECTION, "document": doc})
+    # Verify the EFFECT: re-read the row and require the reaction to be present. A
+    # stored-true response from /store is not proof that the reaction landed.
+    check = _fetch(args.turn_id)
+    if not check or not check.get("reaction"):
+        return _refuse(f"attach did not take: row {args.turn_id} still has no reaction "
+                       f"after store ({json.dumps(stored)[:200]})")
+    print(json.dumps({"stored": stored, "verified_reaction": True,
+                      "turn_id": args.turn_id,
+                      "channel": check["reaction"].get("channel")}, indent=2)[:1200])
     return 0
 
 
@@ -271,10 +286,14 @@ def cmd_forget(args: argparse.Namespace) -> int:
     existing = _fetch(args.turn_id)
     if not existing:
         return _refuse(f"no logged turn with id {args.turn_id}")
-    print(json.dumps({"turn_id": args.turn_id, "found": True,
-                      "note": "delete through the memory daemon admin path for this key",
-                      "key": _key(args.turn_id)}, indent=2))
-    return 0
+    # Honest refusal: this logger cannot delete. Returning 0 with a note would let a caller
+    # believe a person's row was removed when it was only located.
+    print(json.dumps({"turn_id": args.turn_id, "found": True, "deleted": False,
+                      "reason": "deletion is not implemented in this logger; the row exists "
+                                "in the memory daemon collection and must be removed through "
+                                "the daemon's own admin path",
+                      "collection": COLLECTION, "key": _key(args.turn_id)}, indent=2))
+    return 2
 
 
 def _refuse(message: str) -> int:

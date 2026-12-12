@@ -12730,4 +12730,18 @@ t
        than quietly logging 100 turn-shaped rows with a null for the only field that matters.
        GATE STATE: 79/100 turns, 1/80 three-sided. NOT met. Mechanism complete; supply is the blocker and it is now
        named with a number instead of an intention.
+       THREE DEFECTS FOUND BY REVIEW AFTER THE FIRST LANDING, ALL FIXED AND RE-VERIFIED LIVE:
+         (a) `_measure` read raw frames as int16 without checking the WAV layout, so an 8-bit or 24-bit file
+             produced a confident, wrong RMS and ZCR. It now refuses any layout that is not 16-bit mono and says
+             converting is the caller's job - silently rescaling would invent a measurement.
+         (b) `attach` trusted the /store response. It now re-reads the row and exits 2 if the reaction is not
+             actually there: a stored-true response is not proof that the reaction landed. Verified live -
+             "verified_reaction": true, channel chat.
+         (c) `forget` was named for deletion, located the key, and returned 0. It now returns 2 and states
+             "deleted": false, with the collection and key a person needs for the daemon's own admin path. A
+             command that cannot delete must not look like it did.
+       Tests now 7 passed in tests/test_reaction_log.py (added the non-16-bit refusal and the forget behaviour).
+       This is the second time in this item that a reviewer caught a defect the tests did not: the first version's
+       tests checked refusals and schema, and missed that a measurement could be silently wrong or that a write
+       could be trusted without a read-back.
 

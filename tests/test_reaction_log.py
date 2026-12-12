@@ -56,3 +56,25 @@ def test_schema_rejects_unknown_channel_without_touching_the_daemon():
         assert "channel" in str(exc)
     else:
         raise AssertionError("an unknown channel must be rejected")
+
+
+def test_measure_refuses_non_16bit_audio(tmp_path):
+    """An 8-bit WAV read as int16 would produce a confident, wrong RMS."""
+    import wave
+    wav = tmp_path / "eight.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(16000)
+        w.writeframes(bytes(1600))
+    receipt = tmp_path / "r.json"
+    receipt.write_text('{"voice":"spyke","route":"native","out":"%s"}' % wav)
+    proc = run("record", "--receipt", str(receipt), "--persona", "spyke")
+    assert proc.returncode != 0
+    assert "unsupported PCM layout" in (proc.stderr + proc.stdout)
+
+
+def test_forget_does_not_claim_deletion():
+    proc = run("forget", "--turn-id", "definitely-not-logged")
+    assert proc.returncode == 2
+    assert "no logged turn" in proc.stderr
