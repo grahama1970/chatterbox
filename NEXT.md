@@ -12674,7 +12674,7 @@ t
        mean region is 12 s would still be missed. The next honest step if this matters is more clips, not a cleverer
        rule.
 
-341. [ ] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
+341. [~] START THE REACTION LOG: the first legal step from item 339, not the model. For every turn already flowing
        through the voice stack, record three things side by side: the delivery plan (voice, appraisal/mood vector,
        exaggeration/cfg, tags), the measured render (sha256, duration, first-audio ms, f0/energy summary), and the
        listener's next-turn reaction signals (reply prosody, inter-turn gap, lexical markers, whether the topic is
@@ -12686,4 +12686,48 @@ t
        answers "for turns where the delivery was {direct, low-arousal}, what did the next turn look like" without
        hand-computed joins. Refute: if reaction signals cannot be captured for most turns (e.g. the listener's reply is
        not on this stack), the corpus premise fails and item 339's mechanism 2 must be dropped rather than deferred.
+       MECHANISM BUILT 2026-12-12 AND PROVEN ON REAL DATA; THE GATE IS ABOUT ACCUMULATION, NOT CODE.
+       scripts/reaction_log.py records one row per real render with the three sides kept separate:
+         plan      voice, route, stance, valence, arousal, exaggeration, cfg_weight, tags, text
+         render    sha256, duration, sample_rate, RMS, zero-crossing rate, first_audio_ms
+         reaction  channel (voice|chat|intercom), gap_s, next_turn_text, reply RMS/ZCR,
+                   topic_reopened, listener_left - all optional, and ABSENCE IS RECORDED AS ABSENCE
+       Storage is the memory daemon, not a side file, and it follows the daemon's own contract: POST /store
+       with the deterministic `_key` it demands (sha256 of the turn id), read back with /recall/by-keys so a
+       reaction is attached to the row it belongs to, and filtered with a bind-var query so the read-back is the
+       daemon's, not a hand-computed join. `forget --turn-id` locates a person's own row for deletion.
+       REAL RUN, NOT A FIXTURE: recorded both live spyke renders (7.44 s and 18.16 s, sha256s in the rows, tags
+       [sigh] read from the actual render receipt), attached the real next turn that arrived on the intercom
+       channel (bulldog's Task-73 voice-row request), and read the result back through the daemon:
+         stats -> {"turns": 2, "with_reaction": 1, "without_reaction": 1, "capture_rate": 0.5}
+       Tests: 5 passed in tests/test_reaction_log.py - missing receipt, receipt with no render, unknown turn on
+       attach, unknown channel at the CLI, and the Pydantic schema rejecting an unknown channel before any write.
+       HONEST GATE STATE: 2 of 100 turns, 1 of the 80 three-sided turns. The gate is not met and cannot be met by
+       writing more code this turn - it needs real conversations. What this turn did establish is the thing the
+       refute condition asks: reaction capture WORKS when a listener turn exists (intercom produced one
+       immediately) and is structurally impossible when it does not (a render played into an empty room has no
+       next turn). So the corpus premise survives, with the caveat that its supply is chat/intercom turns today and
+       voice-channel reactions only once capture runs during a live conversation.
+       BLOCKER FOUND, IN ANOTHER REPO: /recall does not return this collection because `voice_turns` is not
+       registered as a recall source (the memory repo owns schema/views/registration). Writes and by-key and
+       structured reads all work; semantic recall returns nothing. Registration is the follow-up, and until it lands
+       the read-back is the filtered query above - still a read-back, still documented as not-yet-semantic.
+       SCALED TO THE REAL RENDERS, AND THE REFUTE CONDITION FIRES. Logged every receipt in the lane's outputs
+       directory (all shapes: speak/inline/mood write `out`, the streaming path writes `wav` - resolving only `out`
+       silently dropped 11 of 46 real renders, found and fixed by running it):
+         turns logged      79
+         with reaction      1
+         capture rate     0.013
+       So the machinery works and the SUPPLY does not. 78 of 79 real turns have no listener side to record, because
+       they were rendered and played with nothing on this stack listening back - no reply, no gap, no next turn. The
+       one that does have a reaction is the render whose listener answered on intercom.
+       READ THIS AS THE ANSWER TO THIS ITEM'S OWN REFUTE CLAUSE: "if reaction signals cannot be captured for most
+       turns, the corpus premise fails and item 339's mechanism 2 must be dropped rather than deferred." At 1.3%,
+       passive logging does NOT produce a corpus. What would: a deliberate capture channel - reaction signals
+       attached by whoever plays the clip, or a live conversation where the listener's reply audio is captured by the
+       same stack (the PipeWire capture path already exists and is proven). That is a product decision about where
+       reactions come from, not a logging feature, and it is the honest thing to put in front of the owner rather
+       than quietly logging 100 turn-shaped rows with a null for the only field that matters.
+       GATE STATE: 79/100 turns, 1/80 three-sided. NOT met. Mechanism complete; supply is the blocker and it is now
+       named with a number instead of an intention.
 
