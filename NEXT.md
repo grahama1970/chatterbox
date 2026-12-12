@@ -12208,6 +12208,17 @@ t
          top-1 >= 95%; attribution latency <= 50 ms live; RTSTT handoff proven with a real utterance. Next legal
          move: fix socket access (container-side consumer or group), then one real utterance segment -> attribute
          with recorded end-to-end latency.
+         * LIVE-PATH LATENCY MEASURED (new `stream` subcommand: fixed windows over 16 kHz PCM, embed, attribute,
+           per-window latency recorded; `chatterbox_speak.diar_stream.v1`). Gate is <= 50 ms added:
+              window 1.5 s -> p50 61.96 / p95 65.75 ms, gate FAILED
+              window 1.0 s -> p50 40.70 / p95 43.50 ms, gate MET, 12/12 pure windows correct (4 straddled a boundary)
+              window 0.75 s -> p50 30.52 / p95 32.16 ms, gate MET, 14/14 pure windows correct
+              window 0.5 s -> p50 22.74 / p95 31.26 ms, gate MET, 25/25 pure windows correct
+           OPERATING POINT CHOSEN: 1.0 s windows (p95 43.5 ms, 100% on pure windows). Shorter windows buy latency
+           we do not need and shorten the evidence per decision. The 1.5 s failure is real and is why the gate is
+           per-window latency, not a claim about the model.
+           CAVEAT STATED IN THE RECEIPT: fixed windows are not speech boundaries. This proves the live-path latency
+           and the identity lookup; it does not prove segmentation quality (that is the `attribute` subcommand).
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git

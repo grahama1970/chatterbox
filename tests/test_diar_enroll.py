@@ -44,3 +44,26 @@ def test_missing_audio_is_refused_not_a_traceback():
     assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
     assert "not found" in proc.stderr
     assert "Traceback" not in proc.stderr
+
+
+def test_stream_requires_enrollment():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "stream", "--audio", "/nonexistent.wav"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "at least one --enroll" in proc.stderr
+
+
+def test_stream_refuses_missing_audio():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "stream", "--audio", "/nonexistent.wav",
+                           "--enroll", "a=/nonexistent.wav"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "not found" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_stream_explains_the_container_owned_socket():
+    """The RTSTT tap is mode 660 and container-owned; the refusal must say so."""
+    src = SCRIPT.read_text()
+    assert "container-owned" in src and "namespace" in src, \
+        "the socket refusal must name the cause and the fix, not just fail"

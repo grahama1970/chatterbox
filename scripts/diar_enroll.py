@@ -107,6 +107,138 @@ def _truth_at(gt: dict, t: float) -> str | None:
     return None
 
 
+def _pcm_windows(pcm: bytes, window_s: float) -> list[bytes]:
+    """Split raw PCM16 mono into fixed windows, dropping a trailing runt."""
+    step = int(SR * window_s) * 2
+    return [pcm[i:i + step] for i in range(0, len(pcm) - step + 1, step)]
+
+
+def _read_file_pcm(audio: Path) -> bytes:
+    with wave.open(str(audio), "rb") as w:
+        if w.getframerate() != SR or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise SystemExit(
+                f"{audio}: need 16 kHz mono PCM16 (got {w.getframerate()} Hz, "
+                f"{w.getnchannels()}ch, {w.getsampwidth()*8}bit)")
+        return w.readframes(w.getnframes())
+
+
+def _read_socket_pcm(path: str, seconds: float) -> bytes:
+    """Drain a PCM tap for a bounded time. The tap is a stream, not a file."""
+    import socket
+    import time as _t
+    buf, deadline = bytearray(), _t.time() + seconds
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(max(0.2, min(2.0, seconds)))
+    try:
+        sock.connect(path)
+        while _t.time() < deadline:
+            try:
+                data = sock.recv(65536)
+            except socket.timeout:
+                break
+            if not data:
+                break
+            buf.extend(data)
+    except PermissionError as exc:
+        raise SystemExit(
+            f"cannot read {path}: {exc}. The tap is container-owned (mode 660); the "
+            f"consumer must run in that namespace or join its group.") from exc
+    finally:
+        sock.close()
+    return bytes(buf)
+
+
+def cmd_stream(args) -> int:
+    """Attribute a PCM stream window by window: the live-path shape.
+
+    This is the RTSTT integration contract without needing a microphone: whatever
+    produces 16 kHz mono PCM16 (the listener's tap, a file, a pipe) is consumed in
+    short windows, and each window is attributed to an enrolled voice. Latency is
+    measured per window, because the question is not "can it attribute" but "can it
+    attribute inside a turn".
+    """
+    import time as _t
+    pairs: list[tuple[str, Path]] = []
+    for spec in args.enroll:
+        if "=" not in spec:
+            print(f"--enroll needs NAME=PATH (got {spec!r})", file=sys.stderr)
+            return 2
+        name, path = spec.split("=", 1)
+        if not name.strip() or not path.strip():
+            print(f"--enroll needs a non-empty NAME and PATH (got {spec!r})", file=sys.stderr)
+            return 2
+        pairs.append((name.strip(), Path(path.strip())))
+    if not pairs:
+        print("at least one --enroll NAME=PATH is required", file=sys.stderr)
+        return 2
+    for name, clip in pairs:
+        if not clip.is_file():
+            print(f"--enroll {name}: reference clip not found: {clip}", file=sys.stderr)
+            return 2
+    if args.socket:
+        pcm = _read_socket_pcm(args.socket, args.seconds)
+        source = f"socket:{args.socket}"
+    else:
+        if not args.audio or not Path(args.audio).is_file():
+            print(f"--audio not found: {args.audio}", file=sys.stderr)
+            return 2
+        pcm = _read_file_pcm(Path(args.audio))
+        source = f"file:{args.audio}"
+
+    extractor = _extractor(args.embedding_model)
+    centroids = {name: _embed(extractor, _load(clip)) for name, clip in pairs}
+
+    import array as _array
+    events, latencies = [], []
+    for i, window in enumerate(_pcm_windows(pcm, args.window_seconds), start=1):
+        a = _array.array("h")
+        a.frombytes(window)
+        samples = [v / 32768.0 for v in a]
+        t0 = _t.perf_counter()
+        emb = _embed(extractor, samples)
+        scores = {name: _cos(emb, c) for name, c in centroids.items()}
+        pred = max(scores, key=scores.get)
+        ranked = sorted(scores.values(), reverse=True)
+        latency_ms = (_t.perf_counter() - t0) * 1000
+        latencies.append(latency_ms)
+        events.append({
+            "window": i,
+            "start": round((i - 1) * args.window_seconds, 3),
+            "end": round(i * args.window_seconds, 3),
+            "speaker": pred,
+            "margin": round(ranked[0] - ranked[1], 3) if len(ranked) > 1 else None,
+            "scores": {k: round(v, 3) for k, v in scores.items()},
+            "latency_ms": round(latency_ms, 2),
+        })
+    latencies.sort()
+    receipt = {
+        "schema": "chatterbox_speak.diar_stream.v1",
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "method": "enrollment-attribution-stream",
+        "source": source,
+        "pcm_seconds": round(len(pcm) / 2 / SR, 3),
+        "window_seconds": args.window_seconds,
+        "enrolled": sorted(centroids),
+        "windows": len(events),
+        "events": events,
+        "latency_ms": {
+            "p50": round(latencies[len(latencies) // 2], 2) if latencies else None,
+            "p95": round(latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))], 2) if latencies else None,
+            "max": round(latencies[-1], 2) if latencies else None,
+            "gate_ms": 50,
+            "gate_met": bool(latencies) and latencies[int(len(latencies) * 0.95)] <= 50,
+        },
+        "boundary": ("fixed windows, not speech boundaries: this proves the live-path "
+                     "latency and identity lookup, not segmentation quality."),
+    }
+    print(json.dumps({k: receipt[k] for k in
+                      ("windows", "window_seconds", "pcm_seconds", "latency_ms")}, indent=2))
+    if args.out:
+        args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+        print(json.dumps({"out": str(args.out)}))
+    return 0
+
+
 def cmd_attribute(args) -> int:
     # Validate the request BEFORE importing/loading anything heavy: a refused request
     # must fail on a machine that does not even have sherpa-onnx installed, and must
@@ -212,6 +344,16 @@ def main() -> int:
     a.add_argument("--min-duration-off", type=float, default=0.25)
     a.add_argument("--out", type=Path)
     a.set_defaults(func=cmd_attribute)
+
+    st = sub.add_parser("stream", help="attribute a PCM stream window by window (live-path shape)")
+    st.add_argument("--enroll", action="append", default=[], metavar="NAME=PATH")
+    st.add_argument("--audio", type=Path, help="16 kHz mono PCM16 WAV to stream")
+    st.add_argument("--socket", help="or a unix PCM tap to drain for --seconds")
+    st.add_argument("--seconds", type=float, default=5.0)
+    st.add_argument("--window-seconds", type=float, default=1.5)
+    st.add_argument("--embedding-model", default=DEFAULT_EMB)
+    st.add_argument("--out", type=Path)
+    st.set_defaults(func=cmd_stream)
     args = ap.parse_args()
     return args.func(args)
 
