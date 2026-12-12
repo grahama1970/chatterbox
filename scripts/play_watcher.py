@@ -157,27 +157,36 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
             # wait, and a blocking sleep both missed them (2 of 3 attempts in a back-to-back test) and
             # produced a bogus 0.00 s playback_end.
             ready, _, _ = select.select([events.stdout], [], [], 0.25)   # type: ignore[list-item]
+            eof = False
             if ready:
-                line = (events.stdout.readline() or "").strip()   # type: ignore[union-attr]
-                if "on sink-input" in line:
-                    if "'new'" in line:
-                        playbacks_observed += 1
-                        if capture is None:
-                            attempts += 1
-                            capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
-                            _ACTIVE["capture"] = capture
-                            in_session = 0
-                            print(f"[watch] playback {playbacks_observed} started -> recording {source}",
-                                  flush=True)
-                        in_session += 1
-                        playback_end = None      # a new stream means the session is still live
-                        deadline = None
-                    elif "'remove'" in line and capture is not None:
-                        playback_end = time.time() - capture.started
-                        deadline = time.time() + window_s
-                        print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
-                              f"{window_s:.0f}s for a reply", flush=True)
-            elif capture is not None and deadline is not None and time.time() >= deadline:
+                line = events.stdout.readline()          # type: ignore[union-attr]
+                if not line:
+                    eof = True                            # subscription closed
+                else:
+                    line = line.strip()
+                    if "on sink-input" in line:
+                        if "'new'" in line:
+                            playbacks_observed += 1
+                            if capture is None:
+                                attempts += 1
+                                capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
+                                _ACTIVE["capture"] = capture
+                                in_session = 0
+                                print(f"[watch] playback {playbacks_observed} started -> recording "
+                                      f"{source}", flush=True)
+                            in_session += 1
+                            playback_end = None     # a new stream means the session is still live
+                            deadline = None
+                        elif "'remove'" in line and capture is not None:
+                            playback_end = time.time() - capture.started
+                            deadline = time.time() + window_s
+                            print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
+                                  f"{window_s:.0f}s for a reply", flush=True)
+
+            # The deadline is checked on EVERY iteration, not in an elif. Independent review showed a
+            # readable-but-empty subscription starved it: the recorder stayed open, the microphone
+            # stayed on, and no reaction was ever measured.
+            if capture is not None and deadline is not None and time.time() >= deadline:
                 cap = capture
                 capture = None
                 cap.stop()
@@ -186,6 +195,12 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                 finalise(cap, end_s, in_session)
                 if once:
                     return 0
+
+            if eof:
+                # PulseAudio restarting kills the subscription. Exit so the supervisor restarts us
+                # with a fresh one; staying alive while deaf is the failure this guards against.
+                print("[watch] subscription closed; exiting so the supervisor restarts", flush=True)
+                return 2
     finally:
         if capture is not None:
             capture.stop()
