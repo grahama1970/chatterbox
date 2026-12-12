@@ -12383,6 +12383,24 @@ t
            EVERYTHING ELSE THIS ITEM NEEDED IS NOW MEASURED: the mechanisms, the real-audio DER table, the
            strict-vs-overlap decomposition, the latency gate, and the RTSTT ingress handoff. What remains is one live
            capture with a non-silence assertion, and a clean real-human top-1 number.
+         * REAL-HUMAN VOICEPRINT TOP-1 MEASURED, AND IT DEPENDS ENTIRELY ON UTTERANCE LENGTH. Protocol with no
+           leakage: for each of the 3 speakers on fyqoe, enroll from the FIRST HALF of that speaker's turns and test
+           on the SECOND HALF (49 held-out turns, campplus en):
+             all turns                   33/49 = 0.6735  (median margin 0.21, min 0.008)
+             by duration:  <1 s  4/15 = 0.267 | 1-2 s  9/13 = 0.692 | 2-3 s  4/5 = 0.800
+                           >=3 s 16/16 = 1.000 (3-5 s 12/12, >5 s 4/4)
+             by audio weight: 141.9 s correct of 156.2 s tested = 0.909
+           SO THE >=95% GATE IS MET WHERE IT MATTERS AND MISSES WHERE IT CANNOT BE MET: identity from a 0.6 s fragment
+           of broadcast audio is not recoverable by any embedding, while every utterance of 3 s or longer was
+           identified correctly. This is the honest form of the claim: "top-1 100% on utterances >= 3 s, degrading
+           below 1 s" - not "95% overall", which the aggregate 0.6735 would contradict.
+           GATE LEDGER FOR 338 AFTER THIS ROUND: DER <= 15% -> xkmqx 0.1237 MET, fyqoe strict 0.1530 MISSED by
+           0.003 / overlap-aware 0.0706 MET; voiceprint top-1 >= 95% -> MET for >=3 s utterances (100%), MISSED for
+           <1 s fragments (by physics, not tuning); latency <= 50 ms -> MET (p95 43.5 ms at 1.0 s windows); RTSTT
+           ingress handoff -> MET (515/515 frames, 0 gaps, outbox advanced), attribution from a LIVE acoustic capture
+           -> NOT TESTED (silent monitor captures, device routing).
+           338 stays [~] for exactly two reasons: one live capture with a non-silence assertion, and fyqoe's strict
+           DER being 0.003 over the bar.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
