@@ -19,6 +19,7 @@ import argparse
 import array
 import json
 import math
+import os
 import sys
 import wave
 from pathlib import Path
@@ -35,6 +36,12 @@ TAIL_DIP_MS = 120
 # The listener's turn ends at the first silence longer than this, or at the measurement cap.
 REPLY_GAP_MS = 400
 REPLY_CAP_S = 30.0
+# Transcription window: keep going across natural pauses, stop at a long one, never run unbounded.
+# Measured on the known-text room capture: a natural 1.25 s pause inside one sentence exceeded a
+# 1200 ms cut and the transcript stopped mid-sentence ("Right, that's the whole point, isn't it?").
+# The cap below still bounds the window, so a longer pause tolerance cannot run away.
+TRANSCRIBE_TAIL_MS = 2000
+TRANSCRIBE_CAP_S = 25.0
 # Acoustic decay after playback: measured loud-to-silent on the real monitor capture over ~0.2 s.
 TAIL_GUARD_MS = 250
 # Below this peak/floor ratio a capture has no usable signal (silence or a muted microphone).
@@ -116,8 +123,44 @@ def dynamic_range(env: list[float]) -> float:
     return max(env) / floor
 
 
+def transcribe_slice(samples: array.array, sr: int, start_s: float, duration_s: float,
+                     model: str = "base.en", timeout_s: int = 240) -> dict:
+    """Transcribe ONLY the reply region, in a fresh process.
+
+    The render is excluded on purpose: transcribing the whole capture would attribute the clip's own
+    words to the listener. One model per process keeps memory bounded and the timeout keeps a stuck
+    model from holding the watcher.
+    """
+    import subprocess  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    f0, f1 = int(start_s * sr), int((start_s + duration_s) * sr)
+    interp = os.environ.get("CHATTERBOX_WHISPER_PYTHON") or ""
+    if not interp:
+        venv_py = Path(__file__).resolve().parents[1] / ".venv" / "bin" / "python"
+        interp = str(venv_py) if venv_py.is_file() else sys.executable
+    slice_path = Path(tempfile.mkstemp(suffix=".wav", prefix="reply-")[1])
+    try:
+        with wave.open(str(slice_path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(array.array("h", samples[f0:f1]).tobytes())
+        helper = Path(__file__).resolve().parent / "transcribe_reply.py"
+        proc = subprocess.run([interp, str(helper), "--wav", str(slice_path),
+                               "--model", model], capture_output=True, text=True, timeout=timeout_s)
+        if proc.returncode != 0:
+            return {"transcript_error": (proc.stderr or proc.stdout).strip()[:300]}
+        return json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        return {"transcript_error": f"transcription exceeded {timeout_s}s"}
+    finally:
+        slice_path.unlink(missing_ok=True)
+
+
 def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_reply_s: float,
-           floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0) -> dict:
+           floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0,
+           transcribe_model: str | None = None) -> dict:
     samples, sr = _load_mono(capture)
     cancelled = None
     if render_path is not None:
@@ -222,6 +265,24 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                           f"{(run_end - run_start) * FRAME_MS / 1000:.2f}s, under {min_reply_s:.2f}s",
                 "capture": str(capture), "playback_end_s": playback_end_s}
     out = _reaction(samples, frame, sr, levels, run_start, run_end, playback_end_s, threshold, floor)
+    if transcribe_model:
+        reply = out["reply"]
+        # A sentence contains pauses, and the measurement window ends at the FIRST 400 ms one. Scanning
+        # forward from run_end therefore sits in that silence and stops immediately - measured: a 7.4 s
+        # utterance transcribed as 2.1 s. Instead scan from the reply start to the last voiced frame,
+        # stopping only after a LONG silence with nothing voiced since it.
+        cap_end = min(count, run_start + int(TRANSCRIBE_CAP_S * 1000 / FRAME_MS))
+        last_voiced = run_start
+        i = run_start
+        while i < cap_end:
+            if levels[i] >= threshold:
+                last_voiced = i
+            elif (i - last_voiced) * FRAME_MS >= TRANSCRIBE_TAIL_MS:
+                break
+            i += 1
+        span = max(reply["duration_s"], (last_voiced - run_start + 1) * FRAME_MS / 1000)
+        out["transcript"] = transcribe_slice(samples, sr, reply["start_s"], span, transcribe_model)
+        out["transcribed_span_s"] = round(span, 3)
     if latency_s:
         # The rig's own delay is not part of the listener's gap: measure it once with
         # calibrate_latency.sh and subtract it, so a reported gap is what the person experienced.
@@ -259,6 +320,8 @@ def main(argv: list[str]) -> int:
     d.add_argument("--max-gap-s", type=float, default=DEFAULT_MAX_GAP_S)
     d.add_argument("--min-reply-s", type=float, default=DEFAULT_MIN_REPLY_S)
     d.add_argument("--floor-mult", type=float, default=DEFAULT_FLOOR_MULT)
+    d.add_argument("--transcribe", nargs="?", const="base.en", default=None, metavar="MODEL",
+                   help="also transcribe the reply slice with local faster-whisper (default base.en)")
     d.add_argument("--latency-s", type=float, default=0.0,
                    help="rig latency from calibrate_latency.sh, subtracted from the reported gap")
     d.add_argument("--render", type=Path,
@@ -276,7 +339,7 @@ def main(argv: list[str]) -> int:
         print(f"capture not found: {args.capture}", file=sys.stderr)
         return 2
     result = detect(args.capture, args.playback_end_s, args.max_gap_s, args.min_reply_s,
-                    args.floor_mult, args.render, args.latency_s)
+                    args.floor_mult, args.render, args.latency_s, args.transcribe)
 
     if args.turn_id:
         if not result["reaction_present"]:
@@ -287,14 +350,23 @@ def main(argv: list[str]) -> int:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import reaction_log as rl  # noqa: PLC0415
         saved = sys.argv
+        import io
+        import contextlib
+        # reaction_log prints its own JSON; swallow it so this command emits ONE document.
+        _buf = io.StringIO()
         sys.argv = ["reaction_log.py", "attach", "--turn-id", args.turn_id,
                     "--channel", args.channel, "--gap-s", str(result["gap_s"]),
                     "--reply-rms", str(result["reply"]["rms"]),
-                    "--reply-zcr", str(result["reply"]["zcr"])]
+                    "--reply-zcr", str(result["reply"]["zcr"])] + (
+                    ["--transcript", (result.get("transcript") or {}).get("text"),
+                     "--transcript-model", (result.get("transcript") or {}).get("model")]
+                    if (result.get("transcript") or {}).get("text") else [])
         try:
-            proc_run = rl.main()
+            with contextlib.redirect_stdout(_buf):
+                proc_run = rl.main()
         finally:
             sys.argv = saved
+        result["attach_receipt"] = _buf.getvalue().strip()[:600]
         result["attached"] = proc_run == 0
     print(json.dumps(result, indent=2))
     return 0 if result["reaction_present"] else 1

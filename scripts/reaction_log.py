@@ -72,6 +72,8 @@ class ReactionSignals(BaseModel):
     channel: str = Field(description="voice | chat | intercom - where the next turn appeared")
     gap_s: float | None = None
     next_turn_text: str | None = None
+    transcript: str | None = None
+    transcript_model: str | None = None
     reply_rms: float | None = None
     reply_zcr: float | None = None
     topic_reopened: bool | None = None
@@ -205,7 +207,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
     reaction = ReactionSignals(channel=args.channel, gap_s=args.gap_s,
                                next_turn_text=args.next_turn_text,
                                topic_reopened=args.topic_reopened,
-                               listener_left=args.listener_left)
+                               listener_left=args.listener_left,
+                               reply_rms=args.reply_rms, reply_zcr=args.reply_zcr,
+                               transcript=args.transcript,
+                               transcript_model=args.transcript_model)
     if args.reply_audio:
         audio = Path(args.reply_audio)
         if not audio.is_file():
@@ -325,6 +330,8 @@ def main() -> int:
     att.add_argument("--reply-audio")
     att.add_argument("--reply-rms", type=float, help="measured RMS of the listener's reply audio")
     att.add_argument("--reply-zcr", type=float, help="measured zero-crossing rate of that reply")
+    att.add_argument("--transcript", help="words the listener said, transcribed from the reply slice")
+    att.add_argument("--transcript-model", help="local model that produced the transcript")
     att.add_argument("--topic-reopened", action=argparse.BooleanOptionalAction, default=None)
     att.add_argument("--listener-left", action=argparse.BooleanOptionalAction, default=None)
     att.set_defaults(func=cmd_attach)

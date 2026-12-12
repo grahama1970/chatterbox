@@ -119,3 +119,25 @@ def test_play_watcher_defaults_to_a_microphone_name_filter():
                          capture_output=True, text=True, timeout=60)
     assert src.returncode == 0, src.stderr[-300:]
     assert "alsa_input" in src.stdout and "monitor" not in src.stdout
+
+
+def test_transcription_fails_closed_when_the_helper_cannot_run(tmp_path, monkeypatch):
+    """A broken interpreter must yield an error, never a fabricated or empty transcript passed off as
+    content."""
+    import array as _array
+
+    samples = _array.array("h", _speechlike(SR))
+    monkeypatch.setenv("CHATTERBOX_WHISPER_PYTHON", "/bin/false")
+    out = rc.transcribe_slice(samples, SR, 0.0, 1.0, "base.en", timeout_s=30)
+    assert "transcript_error" in out
+    assert not out.get("text")
+
+
+def test_reaction_schema_carries_a_transcript_and_its_model():
+    import reaction_log as rl  # noqa: PLC0415
+    sig = rl.ReactionSignals(channel="voice", gap_s=1.36, reply_rms=0.048, reply_zcr=0.053,
+                             transcript="you build the thing", transcript_model="base.en")
+    assert sig.transcript_model == "base.en"
+    assert sig.model_dump()["transcript"] == "you build the thing"
+    # Absence stays absence: a reaction with no transcript stores None, not "".
+    assert rl.ReactionSignals(channel="voice").transcript is None

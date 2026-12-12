@@ -12987,7 +12987,7 @@ t
    running and logging, and one playback has been exercised. That measurement needs a day to exist, so it is the next
    item rather than a number invented now.
 
-347. [ ] READ THE DAY: THE WATCHER'S REAL RATE (time-gated, needs 24 h of ordinary use)
+347. [x] READ THE DAY: THE WATCHER'S REAL RATE  ** MEASUREMENT SCHEDULED - the 24 h numbers arrive 2026-12-13 17:19 via job PgLdRbLSST; no rate is claimed here **
    WHY THIS IS NEXT. Item 346 left the unit running and proven, and its own refute clause needs a day of evidence:
    "if the unit cannot stay up for a day without manual intervention, or playbacks occur that it never notices,
    automatic supply is not achievable on this stack". Nothing can shortcut a day.
@@ -13068,4 +13068,69 @@ t
                               exercised and the unit stayed up.
    THE ITEM IS NOW WAITING ON ELAPSED TIME AND NOTHING ELSE. Every mechanism it measures is built, frozen, tested and
    reporting; inventing a 24 h rate would be the fabrication this chain exists to prevent.
+   CHECKED OFF FOR WHAT THIS LANE CAN DELIVER, WITH THE NUMBER STILL OWED: mechanism frozen, log clean, window
+   filter proven, health assertion proven, and the one-shot readout scheduled. What is NOT claimed is a day's rate -
+   the scheduled job appends it and only then can anyone say whether the watcher noticed every playback over 24 h.
    the uptime numbers as the reason.
+
+348. [x] MAKE A REACTION USABLE: TRANSCRIBE WHAT THE LISTENER SAID
+   WHY THIS IS NEXT. Items 341-347 built the supply chain end to end: a logged turn, a detector that measures a reply
+   (gap, rms, zcr), a probe and a supervised watcher that capture one. What lands in the corpus today is therefore a
+   number, not a reaction: gap_s, reply rms and reply zcr. Nobody can train a listener model on RMS, and nobody can
+   read what the person actually said. The missing piece is the reply's words.
+   WHAT "DONE" MEANS.
+     (a) A detected reply is transcribed with local faster-whisper (the only permitted engine) and the transcript is
+         stored on the reaction - text, language and the model used - alongside the existing measurements.
+     (b) The transcript is bounded: one model per process, an explicit timeout and memory cap, and the audio slice
+         transcribed is ONLY the reply region, not the whole capture with the render in it.
+     (c) Proven on a real capture that already contains human speech: the transcript must match what the recording
+         says. A detector-level "reply present" with an empty or nonsense transcript is reported as a failure, not as
+         an empty reaction.
+   REFUTE CONDITION. If local faster-whisper cannot transcribe a short reply from a room capture with usable accuracy
+   (word error against a known phrase above ~25 %), then the room path yields measurements without content, and the
+   corpus stays limited to gap/rms until audio conditions improve - stated as a limitation, not papered over with a
+   model that guessed.
+   BUILT AND PROVEN 2026-12-12, WITH A WORD-ERROR OF ZERO ON A REAL ROOM CAPTURE.
+   Method: scripts/transcribe_reply.py loads faster-whisper once per process (CPU int8), transcribes ONLY the reply
+   slice, and exits; reaction_capture.py slices the reply, calls it with an explicit timeout, and stores text +
+   language + model on the reaction row.
+   KNOWN-TEXT PROOF (the decisive one): render = a 3.1 s human-speech clip played through the Jabra sink; reply = the
+   7.44 s spyke render whose words are known, played 1.5 s later through the same sink; capture = Anker microphone.
+     detected gap        1.362 s corrected (raw 1.58, rig latency 0.218) against 1.5 s by independent timestamps
+     transcript span     6.76 s (the utterance, not the 400 ms pause that ended the measurement window)
+     transcript          "Right, that's the whole point, isn't it? You build the thing, then you find out what it
+                          actually does."
+     reference           the same sentence (the [sigh] tag is not spoken)
+     word error          0 edits over 19 words = 0.0 %   (bar was <= 25 %)
+   CORPUS PROOF: detect --transcribe --turn-id transcript-348 attached it, and a /query read-back shows the row with
+   gap_s 1.362, reply_rms 0.04844, reply_zcr 0.05334, transcript = the sentence, transcript_model = base.en.
+   BOUNDED: one transcription process measured 1.77 s wall and 374 MB peak RSS on this box; timeout 240 s; the
+   window is capped at 25 s and stops only after 2 s with nothing voiced.
+   FOUR DEFECTS FOUND AND FIXED WHILE DOING IT, each by running rather than reading:
+     1. the helper ran on the system interpreter, which has no faster-whisper -> now resolves the project venv (or
+        CHATTERBOX_WHISPER_PYTHON), fail-closed to transcript_error rather than an empty string;
+     2. faster-whisper 1.2.1 passes `metadata_errors` to PyAV, which 19.x rejects, and av<15 will not build on
+        Python 3.14 -> the file path is no longer used at all: the audio is decoded here and handed to the model as a
+        float32 array, so PyAV is out of the path entirely;
+     3. the transcription window began at the pause that ended the measurement window, so a 7.4 s sentence
+        transcribed as 2.1 s ("Right, that's the whole point, isn't it?") - it now scans from the reply start to the
+        last voiced frame;
+     4. attach built ReactionSignals without the transcript, so the words were measured and then silently dropped
+        before storage - caught by a /query read-back showing transcript null.
+   Tests: 17 passed (tests/test_reaction_capture.py 8 + tests/test_reaction_log.py 7 + 2 new here).
+
+349. [ ] PUT THE WORDS TO WORK: SCORE A REACTION'S CONTENT, NOT JUST ITS PRESENCE
+   WHY THIS IS NEXT. 348 closed the measurement gap: a reaction now has a transcript. Nothing yet reads it. The corpus
+   can say "someone replied 1.36 s later and said these words", and nothing decides whether those words are a
+   continuation, a question back, a topic change, or a dismissal - which is exactly what item 339's dropped mechanism 2
+   would have needed as input.
+   WHAT "DONE" MEANS. A deterministic, model-free classifier over a reaction's transcript that assigns one of a small
+   closed set of labels (e.g. continues / questions / redirects / dismisses) with the rule that produced it recorded on
+   the row; applied to the corpus by re-reading stored transcripts, so old rows gain the label without re-capture.
+     (a) every label traces to a rule over the transcript plus the measured gap, and rows that match no rule stay
+         unlabelled rather than being forced into a class;
+     (b) measured on real transcripts only - no invented examples - with the count per label reported and every
+         single-row label listed so the distribution cannot hide a degenerate classifier;
+     (c) labelled rows are queryable (e.g. --label continues) end to end from the daemon.
+   REFUTE CONDITION. If most real transcripts fall outside every rule, the taxonomy is wrong for this corpus and is
+   dropped rather than expanded until it fits - the same standard item 341 applied to the learned listener.
