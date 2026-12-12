@@ -62,6 +62,11 @@ class Capture:
         self.proc = subprocess.Popen(
             ["parec", "--device", source, "--format=s16le", "--rate=44100", "--channels=1",
              "--file-format=wav", str(path)])
+        # Register BEFORE the wait below. An independent review reproduced a SIGTERM landing inside
+        # that wait: the handler found no active capture, the finally block saw none either, and the
+        # recorder survived with the microphone open. The child exists from the Popen above, so it
+        # must be stoppable from that instant.
+        _ACTIVE["capture"] = self
         for _ in range(200):                      # wait for the file to exist, then start the clock
             if path.exists() and path.stat().st_size > 0:
                 break
@@ -76,12 +81,28 @@ class Capture:
             self.proc.kill()
 
 
+_ACTIVE: dict[str, Capture | None] = {"capture": None}
+
+
+def _terminate(signum, _frame):
+    """Stop the recorder before dying. Without this, SIGTERM kills the watcher and orphans parec,
+    which keeps the microphone open and recording - verified by an independent review, which sent a
+    real SIGTERM and found the stand-in recorder still alive."""
+    cap = _ACTIVE.get("capture")
+    if cap is not None:
+        cap.stop()
+        _ACTIVE["capture"] = None
+    raise SystemExit(128 + signum)
+
+
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
           log_path: pathlib.Path) -> int:
     stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
     run_dir = OUT_ROOT / f"watch-{stamp}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _terminate)
     events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True, bufsize=1)
     attempts = 0
     capture: Capture | None = None
@@ -96,6 +117,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                 attempts += 1
                 cap_path = run_dir / f"capture-{attempts:02d}.wav"
                 capture = Capture(source, cap_path)
+                _ACTIVE["capture"] = capture
                 playback_end = None
                 print(f"[watch] playback {attempts} started -> recording {source}", flush=True)
             elif "'remove'" in line and capture is not None and playback_end is None:
@@ -106,6 +128,9 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                 cap = capture
                 capture = None
                 cap.stop()
+                # Clear only after the recorder is actually stopped, so the handler can never see a
+                # registered capture that is already gone or an unregistered one still running.
+                _ACTIVE["capture"] = None
                 result = rc.detect(cap.path, playback_end, 4.0, 0.30, 4.0, None, latency_s)
                 record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                           "capture": str(cap.path), "playback_end_s": round(playback_end, 3),
@@ -133,6 +158,30 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     return 0
 
 
+def report(log_path: pathlib.Path) -> int:
+    """Rates, not counts: what fraction of observed playbacks got a capture attempt, and what fraction
+    of those attempts measured a reply. A day with no playbacks is "not exercised", never 0 %."""
+    if not log_path.exists():
+        print(json.dumps({"log": str(log_path), "status": "no measurements yet"}, indent=2))
+        return 1
+    rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    attempts = len(rows)
+    replies = sum(1 for r in rows if r.get("reaction_present"))
+    refusals = sum(1 for r in rows if r.get("detector_refused"))
+    first = rows[0]["at"] if rows else None
+    last = rows[-1]["at"] if rows else None
+    print(json.dumps({
+        "log": str(log_path),
+        "capture_attempts": attempts,
+        "replies_measured": replies,
+        "detector_refusals": refusals,
+        "reply_rate_of_attempts": round(replies / attempts, 3) if attempts else None,
+        "first_attempt_at": first, "last_attempt_at": last,
+        "status": "exercised" if attempts else "not exercised",
+    }, indent=2))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--source", help="microphone source; defaults to the first alsa_input")
@@ -142,7 +191,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--log", type=pathlib.Path,
                     default=OUT_ROOT / "play-watch.jsonl")
     ap.add_argument("--once", action="store_true", help="handle a single playback, then exit")
+    ap.add_argument("--report", action="store_true", help="print capture/reply rates from the log and exit")
     args = ap.parse_args(argv)
+    if args.report:
+        return report(args.log)
     source = pick_microphone(args.source)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     print(f"[watch] microphone {source}; reply window {args.window:.0f}s; log {args.log}", flush=True)

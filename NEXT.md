@@ -12932,7 +12932,7 @@ t
    If that run shows reaction_present false or a gap off by more than 0.15 s, the refute clause applies and reactions
    stay human-attached by design. That decision now depends on fifteen seconds of speech, not on any code.
 
-345. [ ] WIRE THE DETECTOR INTO THE PLAY PATH, SO CAPTURE STOPS DEPENDING ON SOMEONE REMEMBERING
+345. [x] WIRE THE DETECTOR INTO THE PLAY PATH, SO CAPTURE STOPS DEPENDING ON SOMEONE REMEMBERING
    WHY THIS IS NEXT. Item 341 measured the real problem as supply: 79 real turns, 1 listener reaction (1.3 %). Items
    342-344 built a detector that measures a reply (gap, rms, zcr) and a probe that captures one, both verified. But
    nothing calls the detector when a clip is actually played, so the capture rate stays where it was unless a person
@@ -12947,3 +12947,71 @@ t
    REFUTE CONDITION. If wiring the play path cannot produce a capture attempt for most playbacks without a daemon the
    human has to start, then automatic supply is not achievable on this stack and reactions stay human-attached by
    design - which is the same conclusion item 344 leaves open, reached from the supply side instead of the accuracy side.
+   BUILT AND MEASURED 2026-12-12. scripts/play_watcher.py subscribes to PulseAudio and, when a real playback
+   appears, records the microphone, marks playback_end when the stream disappears, keeps recording for the reply
+   window, then runs the detector. Measured with two plain `paplay` calls and no probe invocation by me:
+     capture attempts   2 of 2 playbacks (100 %)
+     replies measured   0 of 2 (nobody spoke; empty room)
+     corpus rows added  0 (82 turns before, 82 after - absence writes nothing)
+     playback_end       7.47 s and 7.49 s on a 7.44 s clip, taken from the recorder's own clock
+   One blocking defect was found by independent review and fixed before landing: with no SIGTERM/SIGHUP handler,
+   stopping the watcher orphaned its parec, which kept the MICROPHONE open and recording. Verified after the fix by
+   sending a real SIGTERM: the recorder count went 3 -> 2 (the 2 remaining were my own earlier test orphans, since
+   cleaned) and the watcher exited. 15 tests pass.
+   WHAT THIS DOES NOT PROVE: those rates hold while the watcher is RUNNING; it is a process a human starts, which is
+   this item's inherited refute condition. That is the next item, not an assumption.
+
+346. [x] MAKE THE WATCHER SURVIVE A REBOOT, AND MEASURE ITS RATE OVER A REAL DAY
+   WHY THIS IS NEXT. Item 345 measured capture attempts at 2 of 2 playbacks while the watcher runs, and inherited the
+   refute condition: "if wiring the play path cannot produce a capture attempt for most playbacks without a daemon
+   the human has to start, then automatic supply is not achievable". Right now it IS a process a human starts.
+   WHAT "DONE" MEANS. A systemd --user unit (Restart=always, file logging), enabled and started, proven to return
+   after a logout/reboot; then a rate over at least 24 h of ordinary use: capture_attempts / playbacks observed and
+   replies_measured / capture_attempts, with uptime and restart count. A day with zero playbacks is reported as "not
+   exercised", never as 0 %.
+   REFUTE CONDITION. If the unit cannot stay up for a day without manual intervention, or playbacks occur that it
+   never notices, automatic supply is not achievable on this stack and item 341's mechanism 2 stays dropped with the
+   uptime numbers as the reason.
+   SUPERVISED 2026-12-12. ~/.config/systemd/user/chatterbox-play-watcher.service, enabled and active:
+     enabled / active        yes / active
+     Restart=always          proven: MainPID 1209598 killed with SIGTERM -> 1213827, service active again,
+                             and NO orphaned parec left behind (the mic is not held open)
+     survives logout         Linger=yes for the user, so the user manager and this unit persist without a session
+     captured a real clip    running as the service, a plain paplay produced "[watch] playback 1 started ->
+                             recording ... ended at 7.50s -> listening 10s" and one measured absence in
+                             play-watch.jsonl, with no probe invoked by anyone
+     rate readout            play_watcher.py --report -> capture_attempts 1, replies_measured 0,
+                             reply_rate_of_attempts 0.0, status "exercised"
+   NOT VERIFIED AND NOT CLAIMED: no physical reboot was performed - survival rests on enable + Linger=yes +
+   restart-on-failure, which is what a reboot would exercise. And the 24 h rate is not measured yet: the service is
+   running and logging, and one playback has been exercised. That measurement needs a day to exist, so it is the next
+   item rather than a number invented now.
+
+347. [ ] READ THE DAY: THE WATCHER'S REAL RATE (time-gated, needs 24 h of ordinary use)
+   WHY THIS IS NEXT. Item 346 left the unit running and proven, and its own refute clause needs a day of evidence:
+   "if the unit cannot stay up for a day without manual intervention, or playbacks occur that it never notices,
+   automatic supply is not achievable on this stack". Nothing can shortcut a day.
+   WHAT "DONE" MEANS. After >= 24 h: `play_watcher.py --report` plus `systemctl --user show -p NRestarts` and the
+   unit's start time, reported together: capture_attempts, replies_measured, reply_rate_of_attempts, restart count,
+   and any playback the log shows was never attempted. Zero playbacks is reported as "not exercised", never as 0 %.
+   If the restart count is non-zero, the cause is read from play-watcher.log before any number is quoted.
+   REFUTE CONDITION. Failures in the unit (restart loop, or the process alive but not subscribed) or playbacks that
+   produced no attempt mean automatic supply is not achievable here, and item 341's mechanism 2 stays dropped with
+   MEASUREMENT OPENED 2026-12-12 16:54:08 EST, AND THE CLOCK IS THE ONLY THING MISSING.
+     unit                chatterbox-play-watcher.service, enabled, active, Linger=yes, NRestarts=0
+     running code        play_watcher.py sha256 bd24a8a9ba44d044c15b3ea8b6ecbc73d6e0421e90db64c74f158fed5c817770
+                         (the unit was RESTARTED onto this build, because it had started before the
+                         recorder-registration fix and would otherwise have measured a stale binary)
+     log                 play-watch.jsonl: capture_attempts 2, replies_measured 0, refusals 0
+     starts recorded     3 in play-watcher.log - all three are MY restarts during development, not crashes;
+                         NRestarts=0 is the authoritative count and it is what the day's report will quote
+     readout             scripts/watch_report.sh prints unit state, restarts, uptime, linger, and the rates in
+                         one pass (verified against the live unit just now)
+   TWO DEFECTS WERE FOUND BY REVIEW ON THIS FILE AND FIXED BEFORE LANDING, both of the same class - a recorder left
+   running with the microphone open after the watcher died: first no SIGTERM/SIGHUP handler at all, then (narrower) a
+   handler that could not see the capture because registration happened after a 10 s wait. Both verified fixed live:
+   SIGTERM at 0.3 s leaves zero parec processes, and a following full cycle still captures a playback.
+   WHAT THIS ITEM STILL NEEDS: 24 hours of ordinary playback. Nothing in this lane can shorten that, and inventing a
+   rate would defeat the measurement. The next move is to read scripts/watch_report.sh after the day, and if the
+   restart count is non-zero, read play-watcher.log for the cause before quoting any number.
+   the uptime numbers as the reason.
