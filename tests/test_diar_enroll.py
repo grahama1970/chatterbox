@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""`diar_enroll` refuses a request before it loads a model.
+
+The failure these tests prevent: a caller with no enrollment list (or a malformed
+one) got either a misattribution from an arbitrary centroid or a traceback. Both are
+worse than a named refusal, and the refusal must work on a machine that does not even
+have sherpa-onnx installed — so validation happens before any import of it.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "diar_enroll.py"
+PY_BIN = sys.executable
+
+
+def run(*args: str):
+    return subprocess.run([PY_BIN, str(SCRIPT), "attribute", *args],
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_no_enrollment_is_refused():
+    proc = run("--audio", "/nonexistent.wav")
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "at least one --enroll" in proc.stderr
+
+
+def test_malformed_enrollment_is_refused():
+    proc = run("--audio", "/nonexistent.wav", "--enroll", "alex")
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "NAME=PATH" in proc.stderr
+
+
+def test_empty_name_or_path_is_refused():
+    proc = run("--audio", "/nonexistent.wav", "--enroll", "=/tmp/x.wav")
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "non-empty NAME and PATH" in proc.stderr
+
+
+def test_missing_audio_is_refused_not_a_traceback():
+    proc = run("--audio", "/nonexistent.wav", "--enroll", "a=/tmp/x.wav")
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "not found" in proc.stderr
+    assert "Traceback" not in proc.stderr

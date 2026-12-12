@@ -12132,7 +12132,7 @@ t
        EVIDENCE: file written; each external figure labeled vendor/paper-reported and the two local measurements (RTX A5000
        24 GB; first audio 135-257 ms as heard) labeled as ours. Nothing in the document claims a benchmark result we ran.
 
-337. [~] PERSONA MEMORY -> CONVERSATION-AWARE EMOTION IN REAL-TIME SPEECH (owner 2026-12-12, stated as THE goal:
+337. [x] PERSONA MEMORY -> CONVERSATION-AWARE EMOTION IN REAL-TIME SPEECH (owner 2026-12-12, stated as THE goal:
        "we are trying to give our agents the ability to use persona memories to effect emotions in real time speech with
        actual conversational aware emotions. that is our goal" / "this must be straightforward for all collaborating pi
        sessions like alex, jordan, spyke" / "chatterbox is the voice front end to spyke and has deep theory of mind $memory
@@ -12172,7 +12172,7 @@ t
        turn can recall how a delivery landed), and a per-persona emotional baseline read from memory instead of the single
        BASELINE constant.
 
-338. [ ] DIARIZATION + REALTIMESTT: THE ROOM AROUND THE VOICE (owner 2026-12-12: "we will also need diarization with
+338. [~] DIARIZATION + REALTIMESTT: THE ROOM AROUND THE VOICE (owner 2026-12-12: "we will also need diarization with
        multiple speakers, tight integration with realtimestt"). Chatterbox today renders one voice for one turn and has
        no idea who is in the room. The requirement: streaming speaker attribution (who spoke when) feeding the same
        memory->emotion path, so the appraisal can be per-speaker and multi-party (spyke + alex + jordan + humans in one
@@ -12182,6 +12182,32 @@ t
        voiceprint top-1 >= 95% for voices enrolled from their own reference clips, and end-to-end latency added by
        attribution <= 50 ms. Drop rule: overlapping speech that would pollute persona memory writes keeps diarization
        annotation-only.
+
+       MEASURED 2026-12-12 (isolated experiment /tmp/diar, RTX A5000; 16.5 s clip built from OUR OWN voices
+       alex/jordan/embry, exact ground truth, 5 turns / 3 speakers):
+         * UNSUPERVISED CLUSTERING FAILS ON OUR VOICES. sherpa-onnx + pyannote segmentation-3.0 + 3dspeaker
+           eres2net returns 2 clusters for 3 speakers at EVERY threshold (0.5/0.4/0.3/0.2/0.1) and even with
+           num_clusters=3 forced: DER 0.235 in all seven runs. embry and jordan collapse together.
+         * ENROLLMENT ATTRIBUTION SOLVES IT. Same embeddings, assigned by cosine to each voice's enrolled
+           reference clip: 5/5 correct (accuracy 1.0), minimum margin 0.696 (alex 0.979 vs jordan 0.133),
+           3.8 s per 16.5 s of audio (RTF 0.233). Receipt: receipts/diar-enroll-2026-12-12.json.
+         * THE FINDING (not a tuning detail): clustering must DISCOVER how many speakers exist; we already know,
+           because every voice in the stack is enrolled by construction. So only segmentation is discovered and
+           identity is a lookup - strictly easier, and the only variant that can say "that is a voice I do not
+           know" instead of silently merging it.
+         * MECHANISM LANDED: scripts/diar_enroll.py (attribute --audio --enroll NAME=PATH ... [--ground-truth]);
+           fail-closed request validation BEFORE any model import (shape -> audio -> clips -> models);
+           tests/test_diar_enroll.py 4 passed (no enrollment, malformed spec, empty name/path, missing audio -
+           none of them a traceback).
+         * REALTIMESTT STATE: listener live and healthy (embry-voice-realtime-stt-1, /health ready, wake authority
+           openwakeword_native_callback), PCM at /run/embry/audio/realtimestt-pcm.sock (host mount
+           /mnt/storage12tb/embry-voice/audio-runtime). Host read = PermissionError (mode 660, container-owned);
+           read INSIDE the container connects but yields 0 bytes over 6 s (nothing speaking, and it is not a
+           broadcast tap). The consumer must live in that namespace or join its group.
+         REMAINING GATES: real (not synthetic) 3-speaker audio with human-labelled turns -> DER <= 15%; voiceprint
+         top-1 >= 95%; attribution latency <= 50 ms live; RTSTT handoff proven with a real utterance. Next legal
+         move: fix socket access (container-side consumer or group), then one real utterance segment -> attribute
+         with recorded end-to-end latency.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
