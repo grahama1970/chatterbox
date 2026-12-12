@@ -12257,6 +12257,32 @@ t
            same two VoxConverse clips with the same enrollment protocol, not more tuning of this script.
            GATE STATUS: DER <= 15% on real 3-speaker audio is NOT met (0.50 and 0.40 segment accuracy on the two
            clips above, with centroid separation as the root cause). 338 stays [~].
+         * CORRECTION TO THE ABOVE, BY FRAME-LEVEL DER (segment-level accuracy was the wrong metric once
+           segmentation merges speakers into one region). Same receipts, scored at 10 ms with optimal
+           cluster->speaker assignment; VoxConverse, real humans:
+             xkmqx (50.1 s, 3 spk), enrollment 4.4/3.5/4.6 s:
+               emb.onnx (eres2net zh-common, the baseline)      DER 0.7275
+               wespeaker en CAM++_LM                            DER 0.1954
+               wespeaker en resnet34_LM                         DER 0.1237  <- GATE MET (<= 15%)
+               nemo en TitaNet small / large                    DER 0.1237  <- GATE MET
+               3dspeaker eres2net en_voxceleb / campplus en     DER 0.1237  <- GATE MET
+             fyqoe (311 s, 3 spk, 83/80/194 s speech), enrollment 20 s per speaker:
+               emb.onnx baseline                                DER 0.4166
+               TitaNet small / wespeaker resnet34_LM / campplus DER 0.3869
+               segmentation retuned (on 0.1/off 0.15, on 0.05/off 0.1, on 0.15/off 0.3)  DER 0.3876 / 0.3876 / 0.3869
+           WHAT THAT MEANS: the backbone swap is the whole difference on the short clip (0.7275 -> 0.1237, a 6x
+           improvement) and the ceiling on the long clip is NOT the embedding - three different strong backbones land
+           on the identical 0.3869, and the error is almost entirely CONFUSION (10,688 of 11,252 error frames) with
+           miss/false-alarm near zero. Confusion with near-zero misses means the segments themselves span speaker
+           changes: pyannote segmentation on this broadcast clip emits 5-6 regions for 311 s of alternating speech,
+           so a segment's single label is wrong for every stretch inside it where the other speaker talks. Tuning
+           min_duration_on/off barely moved it (0.3869 -> 0.3876), which confirms it is structural, not a parameter.
+           NEXT EXPERIMENT (named, not vague): replace the segmentation stage with a model that detects speaker
+           CHANGE rather than speech regions - NVIDIA Sortformer v2.1 (streaming, up to 4 speakers) or pyannote
+           Community-1 - and re-score the same two clips with the same enrollment protocol and the campplus/TitaNet
+           backbone. $ops-runpod is available if the local A5000 cannot hold the model; $ops-huggingface covers the
+           model fetch and its receipts. Success = fyqoe DER <= 0.15 with confusion as the dominant residual.
+           GATE STATUS: met on xkmqx (0.1237), not met on fyqoe (0.3869). 338 stays [~].
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
