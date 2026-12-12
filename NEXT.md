@@ -12239,6 +12239,24 @@ t
            Worth recording: the first review PASSED the refusals but the second found the memory hole - the buffer
            bound was invisible to a test that only checks exit codes, which is why the fix ships a test that asserts
            the byte cap exists rather than a test that the read "works".
+         * REAL-WORLD GATE: MEASURED AND NOT MET. VoxConverse (real humans, RTTM labels) from
+           `ggfox00000/dia-voxconverse-test`:
+             - xkmqx (50.1 s, 3 speakers): enrollment 4.4 s / 3.5 s / 4.6 s -> 4 segments, 2 correct
+               (accuracy 0.50), min margin 0.037. The first 26 s of one speaker were attributed to another.
+             - fyqoe (311 s, 3 speakers, 83/80/194 s of speech): enrollment 20 s per speaker, leave-out
+               protocol -> 5 segments, accuracy 0.40, min margin 0.008.
+           THE DIAGNOSTIC THAT EXPLAINS IT (this is the finding, not a threshold to tune): pairwise cosine between
+           the three ENROLLED CENTROIDS is 0.606 / 0.700 / 0.678 on real broadcast audio, versus
+           0.149 / 0.169 / 0.264 for our own TTS voices with the same embedding model (3dspeaker eres2net).
+           The voiceprints are not separated by the embedding on hostile real audio - music beds, compression,
+           channel changes within one speaker. So the method is fine and the BACKBONE is the limit.
+           CONCLUSION FOR THE QUEUE: enrollment attribution stands as the architecture and is proven on the path
+           that matters for persona speech (our own voices: 5/5, margins 0.696). Real-world human diarization needs
+           a stronger embedding model (TitaNet / WeSpeaker ResNet / pyannote Community-1 embeddings), which is
+           exactly what the vision research already listed - so the next experiment is an embedding bakeoff on the
+           same two VoxConverse clips with the same enrollment protocol, not more tuning of this script.
+           GATE STATUS: DER <= 15% on real 3-speaker audio is NOT met (0.50 and 0.40 segment accuracy on the two
+           clips above, with centroid separation as the root cause). 338 stays [~].
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
