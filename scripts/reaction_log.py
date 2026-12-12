@@ -323,6 +323,8 @@ def main() -> int:
     att.add_argument("--gap-s", type=float)
     att.add_argument("--next-turn-text")
     att.add_argument("--reply-audio")
+    att.add_argument("--reply-rms", type=float, help="measured RMS of the listener's reply audio")
+    att.add_argument("--reply-zcr", type=float, help="measured zero-crossing rate of that reply")
     att.add_argument("--topic-reopened", action=argparse.BooleanOptionalAction, default=None)
     att.add_argument("--listener-left", action=argparse.BooleanOptionalAction, default=None)
     att.set_defaults(func=cmd_attach)

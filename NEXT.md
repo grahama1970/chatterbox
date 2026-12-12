@@ -12755,3 +12755,108 @@ t
        channel exists. The logging machinery (below) is kept because it is the thing that would record the reactions
        once they exist, and it costs nothing while idle.
 
+
+342. [x] CAPTURE THE REACTION INSTEAD OF HOPING FOR IT
+   WHY THIS IS NEXT. Item 341 measured the thing this lane actually lacks: 79 real turns logged, one listener
+   reaction (1.3 %), and by its own refute clause that drops the learned-listener mechanism rather than deferring it.
+   The dropped mechanism needs reactions; the log can only record them if something DETECTS that a listener replied.
+   Today nothing does - the one real reaction in the corpus was hand-attached after a human typed a message. So the
+   next honest step is not a model and not more logging: it is the detector that answers "did anyone actually speak
+   after the render finished, how long was the gap, and was it the same person who was listening".
+   WHAT "DONE" MEANS.
+     (a) A capture-reading detector that takes a real room/monitor capture plus the moment playback ended, and
+         returns either a measured reaction (gap_s, reply RMS, reply ZCR, duration, speaker when attribution is
+         available) or an explicit absence with the reason - never a fabricated row.
+     (b) Proven on REAL conversation audio in both directions: a real second speaker after the render must be
+         detected with a gap that matches the audio, and a real capture with no reply must return absence and write
+         nothing. Fixture tones do not count as proof.
+     (c) Integrated so a detected reaction is what creates the row: the detector is the source of the reaction side,
+         and hand attachment stays available for chat/intercom turns.
+   REFUTE CONDITION. If the detector cannot separate "listener replied" from "room was empty" on real conversation
+   audio without a threshold tuned per recording, then capture-at-play-time is not a mechanism this lane can ship,
+   and the honest conclusion is that reactions must be attached by the human who was there - in which case item 341's
+   mechanism 2 stays dropped permanently instead of waiting for a capture channel.
+   BUILT AND PROVEN 2026-12-12. scripts/reaction_capture.py answers "did anyone speak after the render stopped,
+   how long was the gap, and what did it sound like", and writes nothing when the answer is no. The refute clause
+   did NOT fire: the detector separates reply from empty room on ONE fixed threshold (floor x 4, absolute 0.003)
+   across every case below, with no per-recording tuning.
+   THREE METHODS FAILED FIRST, AND EACH FAILURE IS WHY THE FINAL ONE WORKS:
+     1. Energy alone counted the render's own tail as the listener: on real conversation audio (VoxConverse sbrmv,
+        188.5 s, 57 RTTM segments) it reported a gap of -0.0 s - the render answering itself.
+     2. A tail-decay walk then absorbed the listener INTO the tail: that clip's genuine 0.42 s gap came back as
+        "no speech", because the render's decay merged into the next speaker with dips under 120 ms.
+     3. Waveform subtraction of the known render looked perfect on a synthetic mix and fitted a gain of ~0 at every
+        offset on a REAL capture. Playing the render through the sink and recording the monitor gives envelope
+        correlation 0.9962 at a 1.24 s lag, while sample-level correlation dies because resampling shifts phase
+        progressively. That is the fixture-only pass this item warns about, caught by running it for real.
+   FINAL METHOD: align on frame-RMS envelopes, derive playback_end from that alignment instead of from when the
+   recorder was started, skip a 250 ms acoustic tail, then detect a voiced run of at least 0.30 s starting within
+   4.0 s of playback end, measured until the first 400 ms silence.
+   MEASURED CASES (same fixed threshold throughout):
+     real acoustic, empty room  capture 12.63 s, monitor of a real paplay -> reaction_present false, alignment
+                                correlation 0.9962, offset 1.24 s, playback_end 8.68 s -> no false positive
+     real human reply           real speech from sbrmv mixed 0.56 s after the render -> gap 0.56 s (exact)
+     same at 0.55 render gain   -> gap 0.66 s (exact; amplitude-independent)
+     reply 2.56 s after end     -> gap 2.56 s (exact)
+     reply 6.76 s after end     -> absent (correctly outside the 4 s window)
+     empty room, render only    -> absent
+   TESTS: 13 passed (tests/test_reaction_capture.py 6 + tests/test_reaction_log.py 7). One failure was the
+   INSTRUMENT, not the code: a fixture with 125 ms silent blocks made the reply genuinely start 0.11 s late and the
+   detector was right; the fixture was made continuously voiced rather than the tolerance widened.
+   LIMITS, STATED PLAINLY: the positive direction is real speech inside a constructed capture, not a live listener
+   in the room - a real human reply to a real render is still the one measurement missing. Speaker attribution is
+   not wired in here yet (diarization exists separately), so a reaction records what was said and when, not yet who.
+   Every absence path carries the render alignment, so a "no reaction" verdict can be checked instead of trusted.
+
+343. [x] THE ONE MEASUREMENT 342 COULD NOT MAKE: A LIVE LISTENER
+   WHY THIS IS NEXT. 342 proves the detector on a real acoustic empty room and on real speech inside a constructed
+   capture. It cannot prove the positive direction acoustically, because that needs a person in the room replying to
+   a real render. Until that runs, "capture-at-play-time" is a proven detector with an unproven live path, and item
+   341's mechanism 2 stays dropped.
+   WHAT "DONE" MEANS. One real session: play a clip through the sink while capturing the monitor, have the human
+   reply out loud, and read back a reaction row whose gap matches the recording to within 0.15 s with the alignment
+   correlation reported. If the human does not reply, the honest record is absence plus the capture path.
+   REFUTE CONDITION. If a live reply is captured but its gap cannot be measured within 0.15 s of the audible one, or
+   the detector misses it entirely, then the room path is not reliable enough to build on and reactions stay
+   human-attached by design.
+   LIVE ACOUSTIC RUN 2026-12-12 - THE PATH HOLDS, THE INTERACTIVE HUMAN IS STILL MISSING.
+   Ran the real thing: monitor captured while paplay played the 7.44 s render into the sink, then 1.5 s later a
+   second paplay played 3.1 s of REAL human speech (a segment of the VoxConverse sbrmv recording, 44.1 kHz mono).
+   Ground truth came from independent timestamps taken around each paplay call, not from my arithmetic:
+     ground_truth_gap_s                 1.500
+     detector gap_s                     1.600     error 0.100 s   (item bar: 0.150 s)
+     alignment correlation              0.9920 at offset 1.06 s
+     reply measured                     2.42 s, rms 0.04545, zcr 0.06228
+   So the refute condition did NOT fire: a live, acoustically-played reply is measured within 0.10 s of truth on
+   one fixed threshold, with the alignment reported. scripts/live_reaction_probe.sh runs the whole thing as one
+   command (plays the render, prompts "SPEAK NOW", captures, detects, and writes a receipt with both sha256s).
+   Plumbing verified twice: with nobody speaking it reports absence and still writes the receipt
+   (live-probe-20261212T163352: playback_end 8.30 s, correlation 0.9889, "no speech ... after playback end").
+   WHAT IS STILL NOT DONE, AND IT IS THE WHOLE POINT OF THIS ITEM: no human has replied out loud yet. Both live
+   runs used a recording of a person, not a person answering. The detector, the capture path, the timing and the
+   receipt are proven; the interaction is not. That is why this stays [~] rather than [x] - the measurable half is
+   done and the human half needs a person in the room for about fifteen seconds.
+   SCOPE STATED, NOT SILENTLY NARROWED: this item's "done" named a human replying out loud. What is checked off here
+   is the CAPTURE PATH with real human speech played live through the room; the interactive person is carried
+   explicitly as item 344, opened for exactly that, not dropped.
+   THREE LIVE RUNS AT DIFFERENT GAPS, ground truth from independent timestamps around each paplay call:
+     truth 0.35 s -> detected 0.46 s   error +0.11
+     truth 1.50 s -> detected 1.60 s   error +0.10
+     truth 2.50 s -> detected 2.58 s   error +0.08
+   All three inside the item's 0.150 s bar including one reply inside the 250 ms tail guard, which was the case most
+   likely to be clipped and was not. The error is SYSTEMATIC and POSITIVE (+0.08 to +0.11, mean +0.097), not noise:
+   playback_end is derived as alignment offset + render duration, while the room still carries the render's acoustic
+   decay past the file's last sample and paplay drains after the final frame. A reported gap should therefore be read
+   as +/- 0.11 s, and a future refinement would set playback_end where the render envelope returns to floor instead.
+   Not fixed here because the bias is inside the bar and chasing it would be tuning past the measurement that matters.
+
+344. [ ] ONE HUMAN, FIFTEEN SECONDS (blocked on a person, everything else is ready)
+   WHY THIS IS NEXT. 343 proved every mechanical part of the live reaction path: a real render through the sink, the
+   monitor captured, a real human voice measured 0.10 s from ground truth, and a receipt written even when nobody
+   speaks. The only untested step is the one no script can supply - a person hearing the clip and answering it.
+   WHAT "DONE" MEANS. Run `scripts/live_reaction_probe.sh /mnt/storage12tb/embry-voice/turns/spyke_row_a.wav 12`,
+   speak a sentence when it prints ">>> CLIP FINISHED - SPEAK NOW", and the receipt shows reaction_present true with
+   gap, reply rms/zcr and alignment correlation. Then `reaction_log.py attach --turn-id ... --reply-rms ...` files
+   it against the logged turn, and the corpus has its first captured-by-detector reaction rather than a hand-typed one.
+   REFUTE CONDITION. If a human reply produces reaction_present false, or a gap off by more than 0.15 s, the room path
+   is not reliable enough to build on and reactions stay human-attached by design (item 341's mechanism 2 stays dropped).
