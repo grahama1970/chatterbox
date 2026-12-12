@@ -12046,3 +12046,53 @@ t
        no local image; it last ran on a RunPod pod via an SSH tunnel to :9102, and INDEXTTS_SPEAKERS maps only
        alex->/root/alex.wav). Closed as "not required"; reopen only if Graham wants IndexTTS's specific voice quality.
 
+
+335. [x] MAKE THE COLLABORATION SURFACE REAL FOR PEER SESSIONS (owner 2026-12-12: "does $chatterbox-speak need to
+       be updated so collaborating pi sessions like spyke, alex, jordan, sparta, battle and others can easily use
+       chatterbox", then "you are making it straightforward for agents to use our elevenlabs sfx in their voice
+       correct, and how to use conversation tone to give the emotional arc mixed with persona memories, correct").
+       MEASURED GAPS (before this change): the skill exposed only `voices` and `speak`. The low-latency streaming
+       path and barge-in stop existed ONLY as service routes plus a demo script outside the skill
+       (outputs/duplex-gb/demo_stream.py), so every peer had to hand-roll httpx. spyke was missing from
+       sfx_inline.VOICE_REFS, so `inline --voice spyke` was not even accepted by argparse while `speak --voice spyke`
+       worked. And --arc-input required its arc name to be one of two hardcoded presets (answer, reassure), so an arc
+       derived from persona memory + the current conversation was refused.
+       CHANGES (chatterbox-speak, this turn):
+         - `./run.sh stream --voice X --text ... --turn-id T [--no-play] [--out W]`: POSTs
+           /synthesize-sentence-stream, writes received PCM as a 24 kHz mono WAV, pipes it to pw-cat as it arrives,
+           receipt chatterbox_speak.stream.v1 (turn_id, bytes, first_audio_ms, elapsed_ms, backend_selection).
+           Refuses a delivery emotion tag (exit 2, names --exaggeration) and an unsafe turn-id before any POST.
+         - `./run.sh stop --turn-id T --reason R`: POSTs /playback/{turn_id}/stop.
+         - sfx_inline: spyke added to VOICE_REFS + tag_index voice scan; test asserts sfx voices cover
+           speak_core.VOICES.
+         - --arc-input accepts an AUTHORED arc name when every phase states tone AND pace (persona memory + this
+           conversation set the delivery); a preset still fills omitted phases; missing tone/pace is refused by name.
+         - SKILL.md "Live conversation: stream and stop" section; ARCHITECTURE.md written from the landed code.
+       VERIFIED live (2026-12-12): `stream --no-play` first_audio_ms 516.5 / elapsed 2230.8 / 5.6 s; `stream` with
+       play played=true first_audio_ms 535.3; `stop --turn-id stoptest-1` -> stopped true; raw service probe with
+       stop armed at 1.2 s ended the 10-sentence stream at 147,840 bytes / 1.53 s; `[angry]` on stream exit 2;
+       `inline --voice spyke` renders (route native, 2.92 s); authored arc "journal_warm" rendered 3 phases with
+       tones serious_low_energy/careful_concerned/relieved and arc.svg + arc.html produced.
+       Tests: tests/test_stream_stop.py 5 passed, tests/test_arc_input.py 3 passed, tests/test_emotion_route.py 10
+       passed, tests/test_sfx_inline.py 33/33 checks.
+       LANDED 2026-12-12 338cbbac6884 (agent-skills origin/main): speak.py (+229), sfx_inline.py, SKILL.md,
+       ARCHITECTURE.md, tests/test_stream_stop.py (8 tests), tests/test_arc_input.py (3 tests), test_sfx_inline.py.
+       Reviewer FAILED the first two builds and was right both times: (1) `stop --turn-id ../escape` POSTed
+       /playback/../escape/stop, a missing pw-cat raised FileNotFoundError with no receipt, and the documented
+       exit 3/4 never existed; (2) `played` was true whenever a Popen existed because player.wait()'s return code
+       was discarded (works: pw-cat exit 7 -> played=false, player_rc=7, stderr kept, render kept). Third round
+       reproduced the fix independently (11 passed, 33/33 sfx checks). Re-verified from a clean `git archive
+       origin/main` export of the skill: 11 passed, 33/33.
+       EXIT CONTRACT CLOSED 2026-12-12 5893320035 (agent-skills): the reviewer's residual findings were real, not
+       cosmetic — `stop` against a service answering 422 exited 1 through _fail, `stop` on a dead port raised a
+       traceback, and `stream --voice <unknown>` reported exit 1. Both commands now follow SKILL.md exactly: 0 ok,
+       2 refused request (unknown voice, inaudible delivery tag, plural tag, named pause, unsafe turn id),
+       3 nothing listening, 4 the service answered with an error. Reviewer round 6 reproduced all eleven cases
+       (matrix in its receipt) and passed; 13 passed in tests/test_stream_stop.py + test_arc_input.py, 33/33 sfx
+       checks. ARCHITECTURE.md test count corrected to the real number.
+       WHAT A PEER SESSION NOW USES: `./run.sh stream --voice {embry|alex|jordan|spyke} --text ... --turn-id T`
+       for low-latency conversation and `./run.sh stop --turn-id T` for barge-in; `./run.sh inline --voice X
+       --text "line [sigh]"` for the ear-confirmed SFX clips in that voice; `./run.sh speak --exaggeration N` for
+       audible emotion; and `--arc-input` with an authored arc (tone+pace per phase, derived from persona memory
+       and the current turn) rendered as one receipt with arc.svg/arc.html; `--recall-context` attaches the
+       memory evidence to the receipt.
