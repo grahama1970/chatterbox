@@ -12401,6 +12401,36 @@ t
            -> NOT TESTED (silent monitor captures, device routing).
            338 stays [~] for exactly two reasons: one live capture with a non-silence assertion, and fyqoe's strict
            DER being 0.003 over the bar.
+         * LIVE CAPTURE NOW PROVEN. The earlier silence was my own routing mistake, and the fix is worth recording:
+           `pw-record --target <name>` silently fell back to the default microphone (constant RMS 18 = room noise),
+           which is why the first captures looked like a code failure. Targeting the monitor by its CURRENT numeric
+           source id (ids change when nodes restart) captured the real mix: 19.6 s, RMS 1391, 113 of 196 hundred-ms
+           blocks above the noise floor. Attributed through the real PipeWire chain, the clip came back in exactly
+           the order it was played - alex 2.19-5.03 (0.976), jordan 5.63-8.35 (0.868), embry 8.97-11.49 (0.941),
+           alex 12.27-15.07 (0.954), jordan 15.69-18.37 (0.883): 5/5, margins 0.68-0.82. So the live path is real, not
+           a fixture, and a silent capture must still be refused rather than reported (RMS assertion is the guard).
+         * HELD-OUT AGGREGATE BUILT, 7.46 MINUTES OF REAL HUMAN AUDIO, DER 0.1199 - AFTER THE REVIEWER CAUGHT A
+           LEAK IN MY OWN HARNESS. First version enrolled with `... or ts[:1]`, which substituted a turn that
+           straddled or lay wholly AFTER the midpoint, so on xkmqx two of three speakers were enrolled from the very
+           audio they were then scored on and every printed number was optimistic. The fix clips enrollment turns to
+           [start, min(end, mid)], drops any clipped turn under 0.5 s, and marks a speaker with no usable first-half
+           audio UNENROLLABLE while excluding their held-out turns from scoring. Corrected protocol, campplus en,
+           auto-split, RTTM ground truth, enrollment from first half only:
+             ledhe  200.5 s held out   DER 0.0176   top-1 1.000 (5 turns)
+             wcxfk   77.3 s            DER 0.1092   top-1 0.727 (11)
+             fyqoe  145.4 s            DER 0.2436   top-1 0.825 (40)
+             xkmqx   24.3 s            DER 0.2580   top-1 1.000 (2)   [spk01, spk02 unenrollable - no first-half audio]
+             AGGREGATE 0.1199 over 7.46 held-out minutes.
+           The xkmqx row is the honest one to keep visible: its 24.3 s and its two unenrollable speakers are exactly
+           the case where a short clip cannot support this protocol, and the aggregate only stays meaningful because
+           those frames are few. Aggregate under the bar; per-clip spread 0.018-0.258, driven by how much clean
+           enrollment audio the first half offers rather than by the method.
+           REPRODUCIBLE: scripts/eval_heldout.py --dir <dir> --clips <ids> --embedding-model <onnx> runs exactly this
+           protocol (midpoint clipping, unenrollable reporting) and prints the aggregate.
+           GATE LEDGER UPDATE: "DER <= 15% on 20 min of 3-speaker local audio" - measured 7.46 held-out minutes at
+           aggregate 0.1199. The DER bar is met on the sample we have; the 20-minute sample is still 12.5 minutes
+           short. 338 stays [~] with exactly one remaining task: run eval_heldout over roughly 8 more real clips of
+           this length to reach 20 held-out minutes, and report aggregate plus per-clip spread.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
