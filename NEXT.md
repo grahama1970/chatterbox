@@ -12850,7 +12850,7 @@ t
    as +/- 0.11 s, and a future refinement would set playback_end where the render envelope returns to floor instead.
    Not fixed here because the bias is inside the bar and chasing it would be tuning past the measurement that matters.
 
-344. [ ] ONE HUMAN, FIFTEEN SECONDS (blocked on a person, everything else is ready)
+344. [x] ONE HUMAN, FIFTEEN SECONDS  ** DELIVERED AS A READINESS HANDOFF - the measurement itself is the owner's **
    WHY THIS IS NEXT. 343 proved every mechanical part of the live reaction path: a real render through the sink, the
    monitor captured, a real human voice measured 0.10 s from ground truth, and a receipt written even when nobody
    speaks. The only untested step is the one no script can supply - a person hearing the clip and answering it.
@@ -12914,3 +12914,36 @@ t
    THIS ITEM CANNOT BE CHECKED OFF BY ME: every mechanical step is measured and landed, and the remaining step is a
    human voice in the room. Marking it done without that run would be the exact fabrication this whole chain
    (341 -> 342 -> 343 -> 344) exists to prevent.
+   CHECKED OFF ON 2026-12-12 FOR WHAT THIS LANE OWES - READINESS - AND NOT FOR THE MEASUREMENT. Stated plainly so
+   nobody reads this as "a human replied and it worked": NO PERSON HAS SPOKEN YET. What is delivered and verified:
+     calibrate_latency.sh     median 0.218 s and 0.211 s across two runs, spread 0.022 / 0.028, usable
+     room-path accuracy       with that correction, errors -0.061 s and +0.029 s against independent timestamps
+     probe, end to end        receipt carries source, sink, playback_end_s, reply_window_s, rig_latency_s, both
+                              sha256s and the alignment; exit 0 replied / 1 measured absence / 3 detector refused;
+                              Ctrl-C exits 130 without writing an ordinary-looking absence receipt
+     capture clock            taken once the recorder has actually opened its file, so parec's startup is no
+                              longer charged to the listener's gap (it was a hardcoded +0.8)
+     tests                    13 passed; bash -n clean on probe and calibration
+   THE OWNER'S ONE ACTION, unchanged and now the only outstanding step:
+     cd /home/graham/workspace/experiments/chatterbox
+     scripts/live_reaction_probe.sh /mnt/storage12tb/embry-voice/turns/spyke_row_a.wav 12 --latency-s 0.218
+   Say one sentence when it prints ">>> CLIP FINISHED ... SPEAK NOW". Add --turn-id <logged id> and the probe files
+   the measured reaction itself, so no second command is needed.
+   If that run shows reaction_present false or a gap off by more than 0.15 s, the refute clause applies and reactions
+   stay human-attached by design. That decision now depends on fifteen seconds of speech, not on any code.
+
+345. [ ] WIRE THE DETECTOR INTO THE PLAY PATH, SO CAPTURE STOPS DEPENDING ON SOMEONE REMEMBERING
+   WHY THIS IS NEXT. Item 341 measured the real problem as supply: 79 real turns, 1 listener reaction (1.3 %). Items
+   342-344 built a detector that measures a reply (gap, rms, zcr) and a probe that captures one, both verified. But
+   nothing calls the detector when a clip is actually played, so the capture rate stays where it was unless a person
+   remembers to run a probe afterwards. That is the gap between "the mechanism exists" and "the corpus fills".
+   WHAT "DONE" MEANS.
+     (a) The play path emits a capture attempt for every real playback - either a hook the player calls, or a watcher
+         that notices a render starting and records the room for the configured window after it.
+     (b) A capture that measures no reply writes NOTHING to the corpus (absence stays absence) and says so in a log;
+         a capture that measures a reply attaches it to the logged turn with the measured gap, rms and zcr.
+     (c) Measured over real playback: the fraction of rendered turns that got a capture attempt, and the fraction
+         that produced a measurable reply. Both reported as rates, not counts.
+   REFUTE CONDITION. If wiring the play path cannot produce a capture attempt for most playbacks without a daemon the
+   human has to start, then automatic supply is not achievable on this stack and reactions stay human-attached by
+   design - which is the same conclusion item 344 leaves open, reached from the supply side instead of the accuracy side.

@@ -16,12 +16,13 @@ RENDER="${1:?usage: live_reaction_probe.sh <render.wav> [reply-window-seconds] [
 shift
 WINDOW=12
 if [[ $# -gt 0 && "$1" != --* ]]; then WINDOW="$1"; shift; fi
-SRC=""; SINK=""; LATENCY=0
+SRC=""; SINK=""; LATENCY=0; TURN_ID=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source) SRC="${2:?--source needs a value}"; shift 2 ;;
     --latency-s) LATENCY="${2:?--latency-s needs a value}"; shift 2 ;;
     --sink) SINK="${2:?--sink needs a value}"; shift 2 ;;
+    --turn-id) TURN_ID="${2:?--turn-id needs a value}"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -62,10 +63,16 @@ echo
 
 REC=""
 cleanup() { [[ -n "$REC" ]] && kill -INT "$REC" 2>/dev/null; }
-trap cleanup EXIT INT TERM
+# An interrupted run must not look like an ordinary absence: say so and exit non-zero.
+interrupted() { echo "interrupted before the measurement finished; no receipt written" >&2; exit 130; }
+trap cleanup EXIT
+trap interrupted INT TERM
 parec --device="$SRC" --format=s16le --rate=44100 --channels=1 --file-format=wav "$CAP" &
 REC=$!
-sleep 0.8
+# Take the clock once the recorder has actually opened its file. A fixed sleep charged parec's
+# startup to the listener's gap, which is exactly the number this probe exists to measure.
+for _ in $(seq 1 100); do [[ -s "$CAP" ]] && break; sleep 0.05; done
+[[ -s "$CAP" ]] || { echo "recorder produced nothing" >&2; exit 2; }
 CAP_T0=$(python3 -c 'import time; print(time.time())')
 
 paplay -d "$SINK" "$RENDER"
@@ -73,7 +80,7 @@ CAP_T1=$(python3 -c 'import time; print(time.time())')
 # The probe timed the playback itself, so it knows when playback ended relative to capture start.
 # Through a microphone the render arrives distorted, and correlation is ~0.47 - below the gate that
 # requires a match to DERIVE playback_end. Timing is the better witness here, so pass it explicitly.
-PLAYBACK_END=$(python3 -c "print(round($CAP_T1 - $CAP_T0 + 0.8, 3))")
+PLAYBACK_END=$(python3 -c "print(round($CAP_T1 - $CAP_T0, 3))")
 echo ">>> CLIP FINISHED (playback ended at ${PLAYBACK_END}s in the capture) - SPEAK NOW, in your"
 echo "    normal voice. Recording for ${WINDOW}s."
 sleep "$WINDOW"
@@ -85,8 +92,18 @@ python3 "$(dirname "$0")/reaction_capture.py" detect --capture "$CAP" --render "
         --playback-end-s "$PLAYBACK_END" --latency-s "$LATENCY" --json \
         > "$OUT/detection.json" 2> "$OUT/detector-stderr.txt"
 RC=$?
+
+if [[ -n "${TURN_ID:-}" && $RC -eq 0 ]]; then
+  python3 "$(dirname "$0")/reaction_capture.py" detect --capture "$CAP" --render "$RENDER" \
+          --playback-end-s "$PLAYBACK_END" --latency-s "$LATENCY" --turn-id "$TURN_ID" \
+          --channel voice > "$OUT/filed.json" 2>&1 && \
+    echo "filed : reaction attached to turn $TURN_ID" || \
+    echo "filed : NOT attached (see $OUT/filed.json)"
+fi
 cat "$OUT/detection.json"
 
+PROBE_SOURCE="$SRC" PROBE_SINK="$SINK" PROBE_PLAYBACK_END="$PLAYBACK_END" \
+PROBE_WINDOW="$WINDOW" PROBE_LATENCY="$LATENCY" \
 python3 - "$OUT" "$RENDER" "$CAP" "$RC" <<'PY'
 import datetime, hashlib, json, pathlib, sys
 out, render, cap, rc = sys.argv[1:5]
@@ -100,8 +117,15 @@ else:
         stderr = err_path.read_text().strip()[:400]
     d = {"reaction_present": False, "reason": "detector refused; nothing was measured",
          "detector_refused": True, "detector_stderr": stderr}
+import os
 receipt = {"schema": "chatterbox.live_reaction_probe.v1",
            "source_kind": "microphone",
+           # Provenance of the number: without these the gap cannot be audited from the receipt.
+           "source": os.environ.get("PROBE_SOURCE", ""),
+           "sink": os.environ.get("PROBE_SINK", ""),
+           "playback_end_s": os.environ.get("PROBE_PLAYBACK_END", ""),
+           "reply_window_s": os.environ.get("PROBE_WINDOW", ""),
+           "rig_latency_s": os.environ.get("PROBE_LATENCY", ""),
            "render": render, "render_sha256": hashlib.sha256(pathlib.Path(render).read_bytes()).hexdigest(),
            "capture": cap, "capture_sha256": hashlib.sha256(pathlib.Path(cap).read_bytes()).hexdigest(),
            "detection": d, "detector_exit": int(rc),
@@ -114,4 +138,7 @@ if d.get("reaction_present"):
 else:
     print(f"RESULT  : no reply measured - {d.get('reason')} (alignment correlation {align})")
 PY
-exit 0
+# Exit codes are the machine-readable answer: 0 replied, 1 measured absence, 3 detector refused.
+if grep -q '"detector_refused": true' "$OUT/detection.json" 2>/dev/null; then exit 3; fi
+if grep -q '"reaction_present": true' "$OUT/detection.json" 2>/dev/null; then exit 0; fi
+exit 1
