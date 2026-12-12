@@ -25,6 +25,7 @@ import datetime
 import json
 import os
 import pathlib
+import select
 import signal
 import subprocess
 import sys
@@ -35,6 +36,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import reaction_capture as rc  # noqa: E402
 
 OUT_ROOT = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs")
+# A playback shorter than this cannot be measured: the recorder opens after the stream starts, so a
+# shorter span means we arrived late. Reported as invalid, never as a measured absence.
+MIN_PLAYBACK_S = 0.25
 
 
 def _now() -> str:
@@ -105,50 +109,81 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         signal.signal(sig, _terminate)
     events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True, bufsize=1)
     attempts = 0
+    playbacks_observed = 0
     capture: Capture | None = None
     playback_end: float | None = None
+    deadline: float | None = None          # when to stop listening for a reply
+    in_session = 0                          # playbacks covered by the current capture
+
+    def finalise(cap: Capture, end_s: float, covered: int) -> None:
+        """Measure the capture and log it. A span too short to be a real playback is reported as
+        invalid, never as a measured absence: 0.00 s is what a late-started capture looks like, and
+        it must not be counted as "nobody replied"."""
+        nonlocal turn_id
+        if end_s < MIN_PLAYBACK_S:
+            record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
+                      "capture": str(cap.path), "playbacks_in_session": covered,
+                      "playback_end_s": round(end_s, 3), "invalid_playback_span": True,
+                      "reason": f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s: the recorder "
+                                f"started after the stream did, so nothing was measured",
+                      "reaction_present": False, "gap_s": None, "at": _now()}
+            with log_path.open("a") as fh:
+                fh.write(json.dumps(record) + "\n")
+            print(f"[watch] {attempts}: invalid span ({end_s:.2f}s), nothing measured", flush=True)
+            return
+        result = rc.detect(cap.path, end_s, 4.0, 0.30, 4.0, None, latency_s)
+        record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
+                  "capture": str(cap.path), "playbacks_in_session": covered,
+                  "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
+                  "reaction_present": result["reaction_present"],
+                  "reason": result.get("reason"), "gap_s": result.get("gap_s"),
+                  "reply": result.get("reply"), "turn_id": turn_id, "at": _now()}
+        if result["reaction_present"] and turn_id:
+            record["filed"] = rc.main(
+                ["detect", "--capture", str(cap.path), "--playback-end-s", str(end_s),
+                 "--latency-s", str(latency_s), "--turn-id", turn_id]) == 0
+        elif result["reaction_present"]:
+            record["filed"] = False
+            record["filed_reason"] = "no --turn-id supplied; reaction measured but not filed"
+        with log_path.open("a") as fh:
+            fh.write(json.dumps(record) + "\n")
+        print(f"[watch] {attempts}: " +
+              (f"reply measured, gap {record['gap_s']}s" if record["reaction_present"]
+               else f"no reply ({record['reason']})"), flush=True)
 
     try:
-        for line in events.stdout:                # type: ignore[union-attr]
-            line = line.strip()
-            if "on sink-input" not in line:
-                continue
-            if "'new'" in line and capture is None:
-                attempts += 1
-                cap_path = run_dir / f"capture-{attempts:02d}.wav"
-                capture = Capture(source, cap_path)
-                _ACTIVE["capture"] = capture
-                playback_end = None
-                print(f"[watch] playback {attempts} started -> recording {source}", flush=True)
-            elif "'remove'" in line and capture is not None and playback_end is None:
-                playback_end = time.time() - capture.started
-                print(f"[watch] playback {attempts} ended at {playback_end:.2f}s "
-                      f"-> listening {window_s:.0f}s for a reply", flush=True)
-                time.sleep(window_s)
+        while True:
+            # Never sleep through the reply window: overlapping playbacks arrive as events while we
+            # wait, and a blocking sleep both missed them (2 of 3 attempts in a back-to-back test) and
+            # produced a bogus 0.00 s playback_end.
+            ready, _, _ = select.select([events.stdout], [], [], 0.25)   # type: ignore[list-item]
+            if ready:
+                line = (events.stdout.readline() or "").strip()   # type: ignore[union-attr]
+                if "on sink-input" in line:
+                    if "'new'" in line:
+                        playbacks_observed += 1
+                        if capture is None:
+                            attempts += 1
+                            capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
+                            _ACTIVE["capture"] = capture
+                            in_session = 0
+                            print(f"[watch] playback {playbacks_observed} started -> recording {source}",
+                                  flush=True)
+                        in_session += 1
+                        playback_end = None      # a new stream means the session is still live
+                        deadline = None
+                    elif "'remove'" in line and capture is not None:
+                        playback_end = time.time() - capture.started
+                        deadline = time.time() + window_s
+                        print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
+                              f"{window_s:.0f}s for a reply", flush=True)
+            elif capture is not None and deadline is not None and time.time() >= deadline:
                 cap = capture
                 capture = None
                 cap.stop()
-                # Clear only after the recorder is actually stopped, so the handler can never see a
-                # registered capture that is already gone or an unregistered one still running.
                 _ACTIVE["capture"] = None
-                result = rc.detect(cap.path, playback_end, 4.0, 0.30, 4.0, None, latency_s)
-                record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
-                          "capture": str(cap.path), "playback_end_s": round(playback_end, 3),
-                          "rig_latency_s": latency_s, "reaction_present": result["reaction_present"],
-                          "reason": result.get("reason"), "gap_s": result.get("gap_s"),
-                          "reply": result.get("reply"), "turn_id": turn_id, "at": _now()}
-                if result["reaction_present"] and turn_id:
-                    record["filed"] = rc.main(
-                        ["detect", "--capture", str(cap.path), "--playback-end-s", str(playback_end),
-                         "--latency-s", str(latency_s), "--turn-id", turn_id]) == 0
-                elif result["reaction_present"]:
-                    record["filed"] = False
-                    record["filed_reason"] = "no --turn-id supplied; reaction measured but not filed"
-                with log_path.open("a") as fh:
-                    fh.write(json.dumps(record) + "\n")
-                print(f"[watch] {attempts}: " +
-                      (f"reply measured, gap {record['gap_s']}s" if record["reaction_present"]
-                       else f"no reply ({record['reason']})"), flush=True)
+                end_s = playback_end if playback_end is not None else 0.0
+                finalise(cap, end_s, in_session)
                 if once:
                     return 0
     finally:
@@ -159,24 +194,31 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
 
 
 def report(log_path: pathlib.Path) -> int:
-    """Rates, not counts: what fraction of observed playbacks got a capture attempt, and what fraction
-    of those attempts measured a reply. A day with no playbacks is "not exercised", never 0 %."""
+    """Rates, not counts. The day's question is: of the playbacks that happened, how many got a capture
+    attempt, and of those attempts how many measured a reply. A log with no rows is "not exercised",
+    never 0 %; an attempt with an invalid span is counted separately so it cannot pass as absence."""
     if not log_path.exists():
         print(json.dumps({"log": str(log_path), "status": "no measurements yet"}, indent=2))
         return 1
     rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
     attempts = len(rows)
+    playbacks = sum(int(r.get("playbacks_in_session") or 1) for r in rows)
     replies = sum(1 for r in rows if r.get("reaction_present"))
-    refusals = sum(1 for r in rows if r.get("detector_refused"))
-    first = rows[0]["at"] if rows else None
-    last = rows[-1]["at"] if rows else None
+    invalid = sum(1 for r in rows if r.get("invalid_playback_span"))
+    refused = sum(1 for r in rows if r.get("detector_refused"))
+    measured = attempts - invalid
     print(json.dumps({
         "log": str(log_path),
+        "playbacks_observed": playbacks,
         "capture_attempts": attempts,
+        "attempts_invalid_span": invalid,
+        "attempts_measured": measured,
         "replies_measured": replies,
-        "detector_refusals": refusals,
-        "reply_rate_of_attempts": round(replies / attempts, 3) if attempts else None,
-        "first_attempt_at": first, "last_attempt_at": last,
+        "detector_refusals": refused,
+        "capture_rate_of_playbacks": round(attempts / playbacks, 3) if playbacks else None,
+        "reply_rate_of_measured": round(replies / measured, 3) if measured else None,
+        "first_attempt_at": rows[0]["at"] if rows else None,
+        "last_attempt_at": rows[-1]["at"] if rows else None,
         "status": "exercised" if attempts else "not exercised",
     }, indent=2))
     return 0
