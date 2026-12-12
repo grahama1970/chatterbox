@@ -118,3 +118,19 @@ def test_split_win_shorter_than_hop_is_refused():
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
     assert "--split-win" in proc.stderr
+
+
+def test_negative_accept_delta_is_refused():
+    proc = subprocess.run([PY_BIN, str(SCRIPT), "attribute", "--audio", "/nonexistent.wav",
+                           "--enroll", "a=/nonexistent.wav", "--split-accept-delta", "-0.1"],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
+    assert "split-accept-delta" in proc.stderr
+
+
+def test_smoothing_is_off_unless_asked():
+    """Default behaviour must not silently rewrite labels."""
+    src = SCRIPT.read_text()
+    assert 'a.add_argument("--min-margin", type=float, default=None' in src
+    assert 'a.add_argument("--smooth", action="store_true"' in src
+    assert 'a.add_argument("--split-accept-delta", type=float, default=None' in src

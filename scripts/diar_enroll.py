@@ -166,7 +166,9 @@ def _read_socket_pcm(path: str, seconds: float) -> bytes:
 
 def _split_on_change(samples: list[float], start: float, end: float,
                      *, threshold: float, hop: float = 0.35,
-                     win: float = 0.7, min_len: float = 0.7) -> list[tuple[float, float]]:
+                     win: float = 0.7, min_len: float = 0.7,
+                     centroids: dict[str, list[float]] | None = None,
+                     min_disagreement: float = 0.0) -> list[tuple[float, float]]:
     """Split one speech region where the VOICEPRINT changes.
 
     The measured failure this addresses: region-based segmentation emits one label for a
@@ -191,6 +193,26 @@ def _split_on_change(samples: list[float], start: float, end: float,
         t += hop
     if not marks:
         return [(start, end)]
+    if centroids and min_disagreement > 0:
+        # GUARD, measured: splitting is not free. On a clip whose regions were already
+        # correct, splitting fragments them (4 -> 59 regions) and the fragments get
+        # mislabelled, taking DER from 0.1237 to 0.3866. So split a region only when its
+        # probes actually disagree about who is speaking - a criterion that needs no
+        # ground truth and fails closed (no disagreement -> keep the region whole).
+        labels = []
+        t = start
+        while t + win <= end:
+            seg = samples[int(t * SR):int((t + win) * SR)]
+            if len(seg) < SR // 2:
+                break
+            emb = _embed(_SPLIT_EXTRACTOR[0], seg)
+            labels.append(max(centroids, key=lambda n: _cos(emb, centroids[n])))
+            t += hop
+        if labels:
+            top = max(set(labels), key=labels.count)
+            disagreement = 1.0 - labels.count(top) / len(labels)
+            if disagreement < min_disagreement:
+                return [(start, end)]
     bounds = [start]
     for m in marks:
         if m - bounds[-1] >= min_len:
@@ -325,6 +347,10 @@ def cmd_attribute(args) -> int:
               "needs the centroids it is attributing to", file=sys.stderr)
         return 2
 
+    if args.split_accept_delta is not None and args.split_accept_delta < 0:
+        return _refuse(f"--split-accept-delta must be >= 0 (got {args.split_accept_delta})")
+    if args.min_margin is not None and not (0.0 <= args.min_margin < 2.0):
+        return _refuse(f"--min-margin must be in [0, 2) (got {args.min_margin})")
     if args.split_change_threshold is not None:
         if not (0.0 < args.split_change_threshold <= 1.0):
             return _refuse(f"--split-change-threshold must be in (0, 1] "
@@ -365,15 +391,45 @@ def cmd_attribute(args) -> int:
     samples = _load(audio)
     if args.split_change_threshold is not None:
         _SPLIT_EXTRACTOR[0] = extractor
-        split = []
-        for seg in segs:
-            split.extend({"start": a, "end": b} for a, b in _split_on_change(
-                samples, seg["start"], seg["end"],
-                threshold=args.split_change_threshold,
-                hop=args.split_hop, win=args.split_win))
-        if args.verbose:
-            print(f"split {len(segs)} -> {len(split)} regions", file=sys.stderr)
-        segs = split
+        regions = [{"start": seg["start"], "end": seg["end"]} for seg in segs]
+        for _ in range(max(1, args.split_passes)):
+            # A second pass probes inside each NEW region with a finer step: the first
+            # pass finds the gross change, the second sharpens the boundary. Measured
+            # motivation: at th 0.8 the residual is boundary error, not identity.
+            hop = max(0.05, args.split_hop / (2 ** _))
+            win = max(0.2, args.split_win / (2 ** _))
+            refined = []
+            for r in regions:
+                pieces = _split_on_change(
+                    samples, r["start"], r["end"],
+                    threshold=args.split_change_threshold, hop=hop, win=win,
+                    centroids=enroll, min_disagreement=args.split_min_disagreement)
+                if len(pieces) > 1 and args.split_accept_delta is not None:
+                    # ACCEPTANCE BY CONFIDENCE, not by number of pieces: splitting is only
+                    # worth it if the pieces are identified more confidently than the whole
+                    # region was. Measured motivation: on a clip whose 4 regions were
+                    # already right, splitting produced 59 fragments and made DER 3x worse;
+                    # there the fragments are no more confident than the region, so this
+                    # criterion keeps the region whole without consulting ground truth.
+                    def _margin(a: float, b: float) -> float:
+                        seg = samples[int(a * SR):int(b * SR)]
+                        if len(seg) < SR // 4:
+                            return -1.0
+                        emb = _embed(extractor, seg)
+                        sc = sorted((_cos(emb, c) for c in enroll.values()), reverse=True)
+                        return sc[0] - sc[1] if len(sc) > 1 else 0.0
+                    whole = _margin(r["start"], r["end"])
+                    frag = sum(_margin(a, b) for a, b in pieces) / len(pieces)
+                    if frag <= whole + args.split_accept_delta:
+                        pieces = [(r["start"], r["end"])]
+                refined.extend({"start": a, "end": b} for a, b in pieces)
+            if args.verbose:
+                print(f"split pass {_ + 1}: {len(regions)} -> {len(refined)} regions "
+                      f"(hop {hop:.2f}s, win {win:.2f}s)", file=sys.stderr)
+            if len(refined) == len(regions):
+                break
+            regions = refined
+        segs = regions
     rows, correct, scored = [], 0, 0
     for seg in segs:
         region = samples[int(seg["start"] * SR):int(seg["end"] * SR)]
@@ -394,6 +450,35 @@ def cmd_attribute(args) -> int:
             scored += 1
             correct += bool(row["correct"])
         rows.append(row)
+
+    if args.min_margin is not None:
+        # Measured motivation: on the real 311 s clip the residual error (~46 s) was
+        # almost entirely 47 low-margin segments covering 40.3 s - identity was
+        # ambiguous, not misplaced. Two honest responses: adopt an adjacent confident
+        # label ("smooth"), or refuse to name the speaker at all ("abstain").
+        for i, row in enumerate(rows):
+            if row["margin"] is None or row["margin"] >= args.min_margin:
+                continue
+            neighbour = None
+            if args.smooth:
+                for j in (i - 1, i + 1):
+                    if 0 <= j < len(rows):
+                        cand = rows[j]
+                        if cand["margin"] is not None and cand["margin"] >= args.min_margin:
+                            neighbour = cand
+                            break
+                        if cand["margin"] is not None and cand["margin"] > (row["margin"] or 0):
+                            neighbour = cand
+            if neighbour is not None and args.smooth:
+                row["speaker"] = neighbour["speaker"]
+                row["smoothed_from"] = row.get("scores")
+                row["low_margin"] = True
+            elif args.abstain:
+                row["speaker"] = "unknown"
+                row["low_margin"] = True
+        if truth_doc is not None:
+            correct = sum(1 for row in rows if row.get("truth") == row["speaker"])
+            scored = len(rows)
 
     elapsed = time.time() - t0
     audio_s = len(samples) / SR
@@ -441,10 +526,28 @@ def main() -> int:
     a.add_argument("--split-change-threshold", type=float, default=None,
                    help="split each speech region where neighbouring voiceprints fall "
                         "below this cosine (e.g. 0.6); off by default")
+    a.add_argument("--split-accept-delta", type=float, default=None,
+                   help="keep a split only if the fragments' mean top-1/top-2 margin beats "
+                        "the whole region's by this much (e.g. 0.05)")
+    a.add_argument("--split-min-disagreement", type=float, default=0.0,
+                   help="only split a region when at least this fraction of its probes "
+                        "disagree about the speaker (guards against fragmenting regions "
+                        "that were already correct)")
+    a.add_argument("--split-passes", type=int, default=1,
+                   help="how many refinement passes of change-point splitting (2 = coarser "
+                        "then finer)")
     a.add_argument("--split-hop", type=float, default=0.35,
                    help="seconds between voiceprint probes when splitting on change")
     a.add_argument("--split-win", type=float, default=0.7,
                    help="probe window in seconds when splitting on change")
+    a.add_argument("--min-margin", type=float, default=None,
+                   help="treat segments whose top-1/top-2 margin is below this as "
+                        "low-confidence (see --smooth / --abstain)")
+    a.add_argument("--smooth", action="store_true",
+                   help="give a low-margin segment its adjacent confident neighbour's "
+                        "speaker instead of asserting it")
+    a.add_argument("--abstain", action="store_true",
+                   help="label a low-margin segment 'unknown' rather than guessing")
     a.add_argument("--verbose", action="store_true")
     a.add_argument("--out", type=Path)
     a.set_defaults(func=cmd_attribute)

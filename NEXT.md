@@ -12303,6 +12303,30 @@ t
            then a heavier change-detection model (Sortformer v2.1 / pyannote Community-1) if the two-pass version
            stalls - $ops-runpod if it does not fit locally, $ops-huggingface for the fetch.
            338 stays [~] until a real clip clears DER <= 0.15.
+         * KNOBS ARE CLIP-DEPENDENT - AND THAT IS THE FINDING OF THIS ROUND. Full matrix on the two real clips
+           (campplus en backbone, frame-level DER, 10 ms):
+             fyqoe 311 s:  no split 0.3869 | split th0.8 0.1636 | split+smooth@0.1 0.1530 (BEST)
+                           split+accept-delta 0.05 0.3076 | split+accept-delta 0.0 0.2662 | split+abstain 0.7611
+             xkmqx 50 s:   no split 0.1237 (BEST) | split+smooth@0.1 0.3866 | split+accept-delta 0.05 0.7337
+                           split+accept-delta 0.0 0.6878
+           READ IT AS: change-point splitting is worth 2.5x exactly where the segmentation had merged alternating
+           speakers, and it actively destroys a clip whose regions were already right (0.1237 -> 0.3866, then 0.7337
+           when the confidence guard is added). Margin smoothing buys 0.0106 on the clip that needed splitting and
+           costs 0.26 on the clip that did not - it propagates one bad label because on a clip where most margins are
+           low, the "confident neighbour" is not confident either. Abstention is not free either: 'unknown' is scored
+           as error, so DER goes to 0.7611.
+           WHAT THIS RULES OUT: a single global configuration, and any guard that decides from within a region
+           (disagreement fraction, fragment confidence) - both were measured and both fail on xkmqx. The selector has
+           to look at the CLIP, not at the region.
+           NEXT LEGAL MOVE (one, decisive): a clip-level selector using a ground-truth-free proxy - mean top-1/top-2
+           margin and the fraction of stable windows - choose "no split" vs "split+smooth" per clip and verify it
+           picks 0.1237 for xkmqx and 0.1530 for fyqoe with no ground truth consulted. If the proxy cannot separate
+           them, the honest fallback is to keep splitting OFF by default and treat it as a per-source setting
+           (broadcast vs studio), which is still a real product answer because persona voices are studio-clean.
+           CODE LANDED THIS ROUND: --split-passes, --split-hop/--split-win, --split-min-disagreement,
+           --split-accept-delta, --min-margin/--smooth/--abstain, all inert by default, all validated before any
+           model import, 15 tests.
+           338 stays [~] until a real clip clears DER <= 0.15 under a selector that needs no ground truth.
 
 339. [ ] THE 6-18 MONTH PROPOSAL: SPECULATIVE AFFECTIVE DIALOGUE (owner 2026-12-12: "propose something that might even be
        too advanced to currently build ... 6-18 months away"; and "you have access to $dogpile or $brave-search and git
