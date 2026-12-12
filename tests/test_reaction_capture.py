@@ -97,3 +97,25 @@ def test_refuses_without_playback_end_or_render(tmp_path):
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 2
     assert "--playback-end-s is required" in proc.stderr
+
+
+def test_play_watcher_refuses_a_monitor_source():
+    """A monitor only carries what the system plays, so it cannot hear a person replying."""
+    import play_watcher as pw  # noqa: PLC0415
+
+    try:
+        pw.pick_microphone("alsa_output.usb-X.analog-stereo.monitor")
+    except SystemExit as exc:
+        assert "monitor" in str(exc)
+    else:
+        raise AssertionError("a monitor source must be refused before any recording starts")
+
+
+def test_play_watcher_defaults_to_a_microphone_name_filter():
+    import play_watcher as pw  # noqa: PLC0415
+    src = subprocess.run([PY_BIN, "-c",
+                          "import sys; sys.path.insert(0, %r); import play_watcher as p; "
+                          "print(p.pick_microphone(None))" % str(SCRIPTS)],
+                         capture_output=True, text=True, timeout=60)
+    assert src.returncode == 0, src.stderr[-300:]
+    assert "alsa_input" in src.stdout and "monitor" not in src.stdout
