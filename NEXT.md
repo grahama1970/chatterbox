@@ -16328,6 +16328,21 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+436. [x] THE CAPTURE PATH IS A LIVE MICROPHONE, NOT A DEAD OR MUTED DEVICE - MEASURED
+   WHY THIS ITEM EXISTED: attempt #1 of the human run (435) measured nothing, and "nobody spoke" and "the mic never
+   delivers signal" would look identical in the log. Before asking for another attempt, that had to be ruled out - it
+   needs no human and it decides whether the next run can possibly work.
+   MEASURED 2026-12-13, read-backs in this turn:
+     default source : alsa_input.usb-0b0e_Jabra_SPEAK_510_USB_501AA5274B1D022000-00.mono-fallback  (1ch 16000Hz)
+     mute/volume    : mute=no, volume 60%
+     capture        : 32000 frames / 2.00 s -> peak 0.00311, rms 0.00062, exact-zero samples 4.2%
+     verdict        : LIVE - the capture path delivers real signal; a muted or disconnected device would be ~100% zeros.
+   WHAT THIS SETTLES: the mic is not the blocker. It also puts the earlier false rows in context - their reply peaks
+   (0.011-0.040) sit well above this 0.0031 room floor, so they were real acoustic events (prompt bleed and a knock), not
+   numeric noise, which is consistent with item 431's finding that they cannot be told from a soft voice by level.
+   WHAT IT DOES NOT SETTLE: whether a person speaking at normal distance produces enough level for the recogniser at 60%
+   gain. A soft voice here could land in unmeasurable_no_words - "the mic works" and "the mic hears you" are different
+   claims, and only attempt #2 with a person can distinguish them.
    REFUTE CONDITION. If three human attempts in a row measure nothing while the operator did speak during the window, the
        mic path itself is the defect: capture `python3 scripts/hear_check.py --seconds 6 --label speaking` (verdict
        HEARS_VOICE / RUMBLE_ONLY / DEAF) before any further change.
