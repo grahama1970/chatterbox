@@ -567,6 +567,18 @@ def _watched_sink(explicit: str | None) -> str | None:
         return None
 
 
+def should_split_session(capture_open: bool, in_reply_window: bool, new_input: str | None) -> bool:
+    """Item 440: is this new playback a SEPARATE measurement, or the same session still live?
+
+    Split only when a capture is open AND the previous counted playback has already ended (its reply window is running)
+    AND there is an input to attribute. An OVERLAPPING playback (the previous stream is still playing - no reply window
+    yet) must NOT split: a reply heard while two prompts are playing cannot be attributed to either one, so merging and
+    refusing to count (item 419) stays correct there. Measured 2026-12-13: 66 merged sessions in a day, 48 with no
+    ended_by and no reply block at all, all of them sequential playbacks this rule now separates.
+    """
+    return bool(capture_open and in_reply_window and new_input)
+
+
 def _short_span_reason(end_s: float, cap, span_rms: float | None, post_rms: float | None,
                        interp: str) -> str:
     """Item 439: state what the audio supports, never a bare cause. Both levels are quoted so a reader can check the
@@ -803,9 +815,31 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                                 else:
                                     counted_inputs = {inp} if inp else set()
                             elif inp:
-                                counted_inputs.add(inp)
-                                print(f"[watch] playback {playbacks_observed} started -> recording "
-                                      f"{source}", flush=True)
+                                # Item 440: a playback that starts AFTER the previous counted playback has ENDED is a
+                                # different measurement. Merging it (add + in_session += 1) started the reply window
+                                # from the LAST stream's end and left the session uncountable: 66 such sessions in one
+                                # day, 48 with no ended_by and no reply block at all. Finalise the finished session at
+                                # ITS OWN playback end - the window the person was answering - then open a fresh
+                                # capture for this playback.
+                                if should_split_session(capture is not None, deadline is not None, inp):
+                                    _prev = capture
+                                    capture = None
+                                    _prev.stop()
+                                    _ACTIVE["capture"] = None
+                                    finalise(_prev, playback_end if playback_end is not None else 0.0,
+                                             in_session, ended_by="counted_stream_end")
+                                    print(f"[watch] item 440 split: playback {playbacks_observed} starts after the "
+                                          f"previous one ended - finished session finalised at its own end "
+                                          f"({playback_end:.2f}s), new capture opened", flush=True)
+                                    attempts += 1
+                                    capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
+                                    _ACTIVE["capture"] = capture
+                                    in_session = 0
+                                    counted_inputs = {inp} if inp else set()
+                                else:
+                                    counted_inputs.add(inp)
+                                    print(f"[watch] playback {playbacks_observed} started -> recording "
+                                          f"{source}", flush=True)
                             in_session += 1
                             playback_end = None     # a new stream means the session is still live
                             deadline = None

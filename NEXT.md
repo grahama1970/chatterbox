@@ -16355,6 +16355,48 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+440. [x] A SECOND PLAYBACK MERGES INTO THE FIRST SESSION AND DESTROYS BOTH MEASUREMENTS - 66 SESSIONS, 32% OF CANDIDATE SESSIONS
+   MEASURED 2026-12-13 from the live log (the day receipt's 121 "could not measure" sessions):
+     unmeasurable_rig_audio_joined = 66 sessions: 48 at playbacks_in_session 2, 9 at 4, 6 at 3, and one each at 6, 7, 8.
+     Of those 66, FOURTY-EIGHT carry ended_by = None and NO reply block at all, with playback_end_s 3.1-8.1 s.
+     One row's reason: "no speech of at least 0.30s starting within 4.00s after playback end 27.22s" - i.e. the reply
+     window was measured after the LAST stream ended, 27 s in, not after the first playback the person was answering.
+     That is 66 / (138 measurable + 66 merged) = 32% of candidate sessions lost to merging in one day.
+   WHY IT HAPPENS, in the code: a new playback while a capture is open only does `counted_inputs.add(inp)` and
+   `in_session += 1` - the session keeps running and the stream ends are folded together, so the reply window starts from
+   the LAST end and the session can never be counted (playbacks_in_session > 1).
+   WHAT "DONE" MEANS.
+     (a) A playback that starts AFTER the previous counted playback has ENDED must not merge: the current session is
+         finalised at its own playback end (the reply window the person was actually answering), and the new playback
+         opens its own capture with playbacks_in_session 1.
+     (b) Evidence that the split happened is on the row: the session that ended early records why, and the new session
+         counts as one playback.
+     (c) Proven live with two sequential playbacks: the log gains TWO sessions with playbacks_in_session 1, and no new
+         unmeasurable_rig_audio_joined row, where the old code produced one merged row.
+   REFUTE CONDITION. If two sequential playbacks cannot be separated because the second starts inside the reply window
+     before the first is finalised, the item must report the measured gap distribution and keep the merge (a reply cannot
+     be attributed to the first prompt once a second prompt is playing over it) - it must not split sessions by guesswork.
+   DONE 2026-12-13. Review: openai/gpt-5.6-luna PASS (/tmp/chatterbox-440-receipt.json), with one residual risk named:
+   the prompt-bleed detector defect (431/432) can still classify a standalone playback as a reply - outside this item's
+   session-boundary scope.
+   (a) `should_split_session(capture_open, in_reply_window, new_input)` is pure and tested. A playback starting while a
+       FINISHED session is still listening for its reply is its own measurement: the finished session is finalised at ITS
+       OWN playback end, the recorder is stopped, and a fresh capture opens with counted_inputs={inp}, in_session=0.
+   (b) LIVE PROOF, two sequential playbacks into the watched Jabra sink, scratch log /tmp/p440/scratch.jsonl:
+         "[watch] playback ended at 2.61s -> listening 6s for a reply"
+         "[watch] item 440 split: playback 2 starts after the previous one ended - finished session finalised at its own
+          end (2.61s), new capture opened"
+         "[watch] playback ended at 2.62s -> listening 6s for a reply"
+         rows: 18:09:56 no_audible_speech playbacks 1 ended_by counted_stream_end span 2.611
+               18:10:05 playbacks 1 ended_by counted_stream_end span 2.621
+         sessions 2 | merged 0 | rig_audio_joined 0        (the old code produced ONE merged row here)
+       The second row came out reply_measured with nobody speaking - the prompt's own bleed, i.e. the 431/432 defect on
+       scratch/test audio; it is not a live row and does not affect this item, and the reviewer agreed.
+   (c) The OVERLAPPING case still merges (refute condition honoured): with no reply window yet, a reply heard while two
+       prompts play cannot be attributed to either, so item 419's rule stands. Pinned by a test.
+   Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
+
+
 439. [x] THE INVALID-SPAN ROW ASSERTS AN INSTRUMENT FAULT WITHOUT MEASURING ANYTHING - ONE OF THE TWO LIVE CASES SHOWS NO PLAYBACK AUDIO AT ALL
    WHY, from the day readout: 66 sessions carry unmeasurable_invalid_span. Most predate item 419's counted-stream fix (45 of
    them in the 11:00 hour alone), but TWO postdate the running build (mechanism start 12:32:37):

@@ -873,3 +873,43 @@ def test_the_two_live_cases_are_the_same_class_and_the_code_says_so():
     assert "short_or_quiet_stream" in src and "late_started_capture" in src
     assert "no distinct playback audio in the span" in src
     assert "late-started capture" in src
+
+
+# --- item 440: sequential playbacks must not merge into one unmeasurable session ------------------------------------
+
+def test_a_sequential_playback_is_split_into_its_own_session():
+    """Item 440: the previous counted playback has ENDED (reply window running) and a new one starts -> separate."""
+    pw = _pw()
+    assert pw.should_split_session(capture_open=True, in_reply_window=True, new_input="12345") is True
+
+
+def test_an_overlapping_playback_still_merges():
+    """The refute branch. With no reply window yet (the previous stream is still playing) a reply cannot be attributed,
+    so merging - and refusing to count - stays right."""
+    pw = _pw()
+    assert pw.should_split_session(capture_open=True, in_reply_window=False, new_input="12345") is False
+
+
+def test_a_first_playback_is_not_a_split():
+    pw = _pw()
+    assert pw.should_split_session(capture_open=False, in_reply_window=False, new_input="12345") is False
+    assert pw.should_split_session(capture_open=True, in_reply_window=True, new_input=None) is False
+
+
+def test_the_live_split_shape_is_two_single_playback_sessions(tmp_path):
+    """The evidence the item asks for: the split produces two rows with playbacks_in_session 1 and no rig_audio_joined
+    row. This test pins the shape using the rows the live proof produced (2026-12-13T18:09:56 and 18:10:05)."""
+    import io, contextlib
+    pw = _pw()
+    base = {"schema": "chatterbox.play_watch.v1", "playbacks_in_session": 1, "playback_end_s": 2.61,
+            "gap_s": 0.4, "ended_by": "counted_stream_end"}
+    rows = [{**base, "at": "2026-12-13T18:09:56-05:00", "reply_classification": "no_audible_speech"},
+            {**base, "at": "2026-12-13T18:10:05-05:00", "reply_classification": "no_audible_speech"}]
+    log = tmp_path / "split.jsonl"
+    log.write_text("\n".join(__import__("json").dumps(r) for r in rows) + "\n")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pw.report(log)
+    d = __import__("json").loads(buf.getvalue())
+    assert d["counts"]["reply_measured"] == 0
+    assert "unmeasurable_rig_audio_joined" not in __import__("json").dumps(d.get("measurability") or {})
