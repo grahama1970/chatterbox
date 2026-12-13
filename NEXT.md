@@ -14195,6 +14195,53 @@ t
    The threshold itself was reviewed on the numbers: 2 x 60 s = 120 s leaves only 18 s on top of the 102 s verified
    live-but-busy span - tight on purpose, and the wrong direction to err in (missed_beats claims nothing).
 
+378. [x] THE SCHEDULED READOUT MUST PRODUCE A RECEIPT, NOT PRETTY OUTPUT
+   WHY THIS IS NEXT. Item 376 built the receipt, but the thing that will actually fire at 2026-12-13 17:19 -05:00
+   (Pi job chatterbox-347-day-readout, PgLdRbLSST) still runs `scripts/watch_report.sh` and asks a human-or-agent to
+   "capture its output verbatim" and paste numbers into item 347. That is the paste path item 376 exists to retire:
+   the same shape that let the 374 window note and the CLAIMS 0.028 s claim go stale. A receipt nobody's job writes
+   is decoration.
+   WHAT "DONE" MEANS.
+     (a) The scheduled job runs `scripts/day_readout.py` (scoped with --since to the first heartbeat row, so the
+         pre-beat era is not counted as observation) and cites the receipt PATH in item 347 instead of quoting
+         numbers from a terminal.
+     (b) The job refuses to check item 347 off when the receipt says soundness.ok is false - the refusal is named
+         (which count is unsound), not glossed.
+     (c) Proven by running the exact command the job will run, today, and showing the receipt file it produces with
+         its window class, span, soundness and withheld-or-quoted rates; plus reading the updated job back from the
+         scheduler and quoting its new prompt.
+   REFUTE CONDITION. If the job's own environment cannot reach the outputs tree (permissions, a different HOME, no
+   systemctl --user), the receipt cannot be trusted and the job must fail loudly rather than write a receipt with a
+   missing unit block - say which command failed and stop.
+   DONE 2026-12-13. The Pi job chatterbox-347-day-readout (PgLdRbLSST, fires 2026-12-13 17:19 -05:00) now runs the
+   receipt instead of watch_report.sh:
+     - it computes SINCE from the first heartbeat row, runs scripts/day_readout.py --log "$LOG" --since "$SINCE",
+       and cites the RECEIPT PATH in item 347;
+     - if the receipt is UNSOUND it records the path and the named problem and quotes no rate;
+     - it keeps the independent unit/restart checks, and fails loudly (naming the command) if the outputs tree or
+       systemctl --user is unreachable, rather than writing a ledger with a missing unit block.
+   (c) Proven today by running the job's exact command:
+       receipt readout-20261213T031744623240Z.json -> window_class hours, span 2.5h, soundness OK, rates present,
+       command recorded with the --since scope. Job update confirmed by the scheduler ("Updated cron job"), whose
+       stored prompt now names day_readout.py and the receipt path.
+
+379. [ ] A GAP'S LABEL MUST NOT OVER-COUNT ITS UNCOVERED SECONDS
+   WHY THIS IS NEXT, with the measurement that raised it. Running 378's command surfaced a gap from
+   18:45:26 -> 19:05:20 labelled downtime whose beats cover all but its first 671 s (the unit stop I forced in
+   item 375). The label is per-gap and the window sums WHOLE gaps, so downtime_s reported 1194 s for a stretch where
+   ~671 s was actually unobserved and the rest was beat-covered. The band is right; the SECONDS are too big.
+   WHAT "DONE" MEANS.
+     (a) For a gap labelled downtime or missed_beats, the reported seconds are the UNCOVERED portion (the sum of
+         inter-beat stretches that exceed tolerance), not the whole gap; quiet keeps the covered remainder.
+     (b) The gap detail keeps both numbers (gap_s and uncovered_s) so a reader can see the difference rather than
+         having to recompute it.
+     (c) Proven on the live log: the 18:45 -> 19:05 gap must report ~671 s of downtime beside a 1194 s gap, and the
+         window's downtime_s must drop by the covered part while the span accounting still sums to the span.
+   REFUTE CONDITION. If splitting a gap into covered/uncovered pieces makes a gap appear in two bands at once (and so
+   counts twice in the window), the split must be dropped and the whole-gap label kept with an explicit "label covers
+   the whole gap" note - a double count is worse than a coarse number.
+
+
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
    WHY THIS IS NEXT. Item 347's 24h readout is the one measurement that answers "has this lane ever heard a person
    react", and its result is scheduled for 2026-12-13 17:19 -05:00 (job PgLdRbLSST). Today the only way that result
