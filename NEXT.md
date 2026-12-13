@@ -14123,7 +14123,7 @@ t
    change if it cannot occur.
    Lane suite: 98 passed.
 
-375. [ ] A CAPTURE MUST NOT LOOK LIKE DOWNTIME
+375. [x] A CAPTURE MUST NOT LOOK LIKE DOWNTIME
    WHY THIS IS NEXT. Item 374's heartbeat is written only while idle (`if capture is None and ...`), so a gap that is
    mostly one long capture carries no beat inside it. The label ladder then has no beat evidence for that gap, and
    a gap longer than 1.2 x the interval is called DOWNTIME while the watcher was in fact alive and recording. That
@@ -14143,3 +14143,50 @@ t
    inside the measured slice, changed capture rate, changed reply classification), the beat must NOT be written
    during a capture; record the capture span instead and let the report attribute it. An instrument that disturbs
    the measurement to describe it is worse than one with an unclear gap.
+   DONE 2026-12-12, landed 04fc0ba0 on origin/main. Reviewer: deepseek PASS round 7
+   (/tmp/chatterbox-375-receipt.json, valid), which also confirmed a beat cannot reach a rate or be mistaken for a
+   session on any of the three consumers.
+   (a) MEASURED FIRST, and it could occur, so the item did not close on the refute branch. Stopped the unit, ran the
+       watcher with --window 90, two playbacks one capture apart:
+         before: rows 4, beats 2, sessions 2 -> gap 102 s -> DOWNTIME, heartbeats_inside 0
+       The watcher was alive and recording that entire 102 s: it wrote the session row at the end of the capture.
+       The gap was beatless only because beats were suppressed while `capture is not None`.
+   (b) Fixed at the decision, not at the symptom: heartbeat_due(now, last_heartbeat, interval) takes NO capture
+       state - capture state is unrepresentable, not merely ignored - and the call site sits in the main loop before
+       the deadline check, so the same iterations that run during a capture write the beat. A beat is a log line,
+       not audio: report() strips beats before any rate is built, the measurement reads the capture FILE, and the
+       drill ignores beats.
+   (c) Proven by re-running the identical scenario:
+         after:  rows 5, beats 3, sessions 2 -> gap 102 s -> QUIET, heartbeats_inside 2, downtime_s 0
+       Unit restarted and active afterwards.
+   Two more defects of the same class found and fixed in the sweep rather than reported:
+     - scripts/human_reply_drill.sh:128 built the transcript-readback path with pathlib.Path(__file__).with_name(
+       "reaction_log.py"); in a heredoc __file__ is '<stdin>', so from the repo root the readback could not run.
+       It now uses the $HERE already passed as argv[6]; verified the resolved path exists from the repo root.
+     - CLAIMS.md:78 quoted "0.028 s ... and its clock is admitted to be unmeasured" and cited the day log as its
+       evidence, but NO row in that log carries clock_measured: true (23 of 27 session rows carry false). The claim
+       now states only what the log contains and says the 0.028 s figure came from a scripted drill, not the log.
+   Tests: 99 passed, including test_heartbeat_is_owed_even_during_a_capture, which also asserts the decision takes
+   exactly (now, last_heartbeat, interval).
+   The refute condition was checked rather than assumed: writing beats during a capture changes no capture rate, no
+   reply classification and no denominator, because beats never enter `rows`.
+
+376. [ ] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
+   WHY THIS IS NEXT. Item 347's 24h readout is the one measurement that answers "has this lane ever heard a person
+   react", and its result is scheduled for 2026-12-13 17:19 -05:00 (job PgLdRbLSST). Today the only way that result
+   can enter the ledger is somebody pasting terminal output into NEXT.md, which is how the 374 window note and the
+   CLAIMS 0.028 s claim both went stale: prose quoting a number the command no longer prints. The lane has the
+   machinery to do better now (heartbeats, attributable gaps, attributed-vs-classified replies) and it is sitting
+   behind a shell script that prints rather than records.
+   WHAT "DONE" MEANS.
+     (a) A command writes one dated readout file per invocation under the outputs tree: the window (first, last,
+         span, downtime, quiet, indistinguishable), the counts, the rates with their numerators and denominators,
+         attributed vs classified replies, refusal codes, and the unit state at write time. stdout stays
+         human-readable; the FILE is what the ledger cites.
+     (b) The readout records the exact COMMAND and the JSON it produced, so a later reader can tell a real 24h window
+         from an eight-minute mechanism check without asking anyone.
+     (c) Proven by running it twice - once over the real day log and once over a log whose window is minutes - and
+         showing the two files say minutes vs hours in their own content, with the ledger citing the file path.
+   REFUTE CONDITION. If the readout would count the same session twice (e.g. a session row plus its reconstruction)
+   or would report a rate whose denominator includes unattributable time as if it were observation, it must refuse
+   and say which count is unsound. A receipt that launders an unclear window into a rate is worse than a paste.
