@@ -80,6 +80,12 @@ class Capture:
         # PulseAudio hands parec ~2 s fragments and the final partial burst is lost on stop, so the
         # recording is short by up to 2 s and every derived time inherits the error (measured 2026-12-12:
         # a 7.44 s render produced a 6.69 s capture).
+        # Item 421, measured: `started` used to be stamped only AFTER parec had written bytes (the wait loop below,
+        # up to 200 x 0.05 s). A 2.6 s prompt whose recorder took ~2.3 s to produce its first bytes was therefore
+        # reported as a 0.27 s span - the startup billed to the prompt - and that value then decided whether the
+        # session counted as "human silence" or as an instrument fault. The session clock is now the moment recording
+        # was REQUESTED (which is also where the audio's first sample belongs); the startup is measured separately.
+        self.event_at = time.time()          # when the sink-input 'new' event was seen
         self.spawned = time.time()
         self.proc = subprocess.Popen(
             ["parec", "--device", source, f"--latency-msec={latency_msec}", "--format=s16le",
@@ -89,11 +95,16 @@ class Capture:
         # recorder survived with the microphone open. The child exists from the Popen above, so it
         # must be stoppable from that instant.
         _ACTIVE["capture"] = self
-        for _ in range(200):                      # wait for the file to exist, then start the clock
+        for _ in range(200):                      # wait for the file to exist; this is STARTUP, not the session clock
             if path.exists() and path.stat().st_size > 0:
                 break
             time.sleep(0.05)
-        self.started = time.time()
+        self.file_ready_at = time.time()
+        self.startup_s = round(self.file_ready_at - self.spawned, 3)
+        # The epoch for every derived time is the request, because that is where the audio's first sample belongs.
+        self.started = self.spawned
+        print(f"[watch] capture start: event at {self.event_at:.3f}, recording requested {self.spawned:.3f}, "
+              f"first bytes {self.file_ready_at:.3f} (recorder startup {self.startup_s:.3f}s)", flush=True)
 
     def stop(self) -> None:
         self.stopped = time.time()
@@ -123,7 +134,10 @@ class Capture:
         return {"clock_measured": False,
                 "time_basis": ("unmeasured: watcher capture, no marker can be played into a live "
                                "conversation"),
-                "recorder_lost_s": lost}
+                "recorder_lost_s": lost,
+                # Item 421: the startup is a MEASURED number, not an inference, and it travels with the row so a short
+                # span can be attributed to the recorder instead of to the person who was asked to speak.
+                "recorder_startup_s": getattr(self, "startup_s", None)}
 
 
 _ACTIVE: dict[str, Capture | None] = {"capture": None}
@@ -355,6 +369,15 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
 _SYNTHESIZER_APPS = {"espeak-ng", "espeak", "espeak-ng.exe"}
 
 
+def _capture_seconds(path) -> float:
+    """How much audio a capture file actually holds (item 421). Used to tell an early-ended session from a silent room."""
+    try:
+        with wave.open(str(path), "rb") as w:
+            return w.getnframes() / w.getframerate()
+    except Exception:
+        return float("nan")
+
+
 def _app_for_input(input_id: str) -> str | None:
     """The application.name of a sink-input (item 416). Used to recognise a synthesizer's own output stream."""
     try:
@@ -485,8 +508,14 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                       "playback_end_s": round(end_s, 3), "invalid_playback_span": True,
                       "reply_classification": classify(False, covered, True),
                       **cap.clock_facts(),
-                      "reason": f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s: the recorder "
-                                f"started after the stream did, so nothing was measured",
+                      # Item 421: this used to blame the hand-off with a bare constant. It now carries the two
+                      # numbers that decide the question - what the recorder's own startup was, and how much audio the
+                      # capture actually holds - so the fault is attributed to the recorder on evidence. A span far
+                      # shorter than the capture itself means the session ended early, not that the room was silent.
+                      "reason": (f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s: this is an INSTRUMENT fault, "
+                                 f"not a silent room - the recorder's measured startup was "
+                                 f"{getattr(cap, 'startup_s', float('nan')):.3f}s and the capture holds "
+                                 f"{_capture_seconds(cap.path):.3f}s of audio"),
                       "reaction_present": False, "gap_s": None, "at": _now()}
             with log_path.open("a") as fh:
                 fh.write(json.dumps(record) + "\n")

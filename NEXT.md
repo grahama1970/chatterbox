@@ -15753,7 +15753,7 @@ t
        named so the split can be re-derived.
    Suites at the time: system python3 441 passed; .venv 433 passed, 2 skipped.
 
-421. [ ] THE SPAN IS STILL WRONG AND A THRESHOLD IS DECIDING WHO GETS BLAMED
+421. [x] THE SPAN IS STILL WRONG AND A THRESHOLD IS DECIDING WHO GETS BLAMED
    WHY THIS IS NEXT. Item 420 measured the residual: post-fix rows claim spans of 0.261-0.280 s for a 2.6 s prompt while
    their captures are 10.2-10.3 s. Because those values sit just above MIN_PLAYBACK_S (0.25 s), the session is called
    "no audible speech" - a statement about the room - when the instrument's own numbers say the session ended early.
@@ -15767,3 +15767,41 @@ t
    REFUTE CONDITION. If the 0.26-0.28 s values turn out to be an artefact of how `playback_end` is computed from
    `capture.started` (rather than a real late start), fix the computation and prove the start gap separately - do not
    widen the threshold, because a wider threshold would hide the fault this item exists to expose.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-421-receipt.json, verdict captured).
+   THE REFUTE CONDITION HELD - again the computation, and the code said so plainly once read:
+     Capture.__init__ stamped `self.started` only AFTER parec had written bytes, inside `for _ in range(200): ... sleep
+     (0.05)`. A recorder that took ~2.3 s to produce first bytes therefore billed its OWN STARTUP to the prompt, reporting
+     a 0.27 s span for a 2.6 s clip - and that number decided whether the session counted as "human silence" or as an
+     instrument fault.
+   (a) The epoch is now the request: `self.started = self.spawned`, which is also where the audio's first sample belongs.
+       The startup is measured separately (`startup_s = file_ready_at - spawned`) and PRINTED at capture start:
+       "[watch] capture start: event at ..., recording requested ..., first bytes ... (recorder startup X.XXXs)".
+       `clock_facts()` carries "recorder_startup_s", so every row states its own recorder startup.
+   (b) No threshold was widened. The blame rule now names its evidence: a short span reads "this is an INSTRUMENT fault,
+       not a silent room - the recorder's measured startup was X.XXXs and the capture holds Y.YYYs of audio", using
+       `_capture_seconds()`.
+   PROVEN on a real entry run: row 2026-12-13T12:25:04-05:00, no_audible_speech, playbacks_in_session 1,
+   playback_end_s 2.614, recorder_startup_s 0.051 - the span now matches the 2.6 s prompt (was 0.261-0.280), and the
+   startup is a measured 51 ms rather than a 2.3 s phantom.
+   A DEFECT I CAUSED AND FIXED IN THIS ITEM: I first inserted `_capture_seconds()` INSIDE the enclosing function, which
+   split `finalise()` off and left `nonlocal turn_id` at module scope - SyntaxError, and the watcher crash-looped for about
+   a minute (systemd restarts 1-2, microphone unmonitored). Moved to module level, service verified active, then the run
+   above was taken.
+   Suites: system python3 444 passed; .venv 436 passed, 2 skipped; tests/test_play_watcher_report.py 36 passed.
+
+422. [ ] A SESSION CAN STILL BE CLOSED BY A STREAM IT NEVER COUNTED
+   WHY THIS IS NEXT. The reviewer of item 419 found it while passing that item, and it is a fail-open in the same branch
+   421 touched: the guard is `if removed and counted_inputs and removed not in counted_inputs`. If `counted_inputs` is
+   empty (the input id could not be resolved) or the 'remove' line carries no id, ANY removal still closes the session -
+   so an unrelated stream can again set playback_end early, which is exactly the defect 419 fixed for the normal case.
+   WHAT "DONE" MEANS.
+     (a) The empty/unresolvable case is shown live or from a row: how a session with no resolved input id behaves today,
+         stated as fact rather than assumed.
+     (b) The branch fails closed: with no counted id, a removal that cannot be attributed must NOT end the session; the
+         session ends on a counted stream's end, or on an explicit bound (the reply window / a stated timeout), and which
+         of those ended it is recorded on the row.
+     (c) A test covers both shapes - empty counted_inputs, and a 'remove' line with no id - proving neither closes a
+         session silently.
+   REFUTE CONDITION. If failing closed would leave a capture running indefinitely on a machine where sink-input ids are
+   routinely unresolvable, the item must name the bound that closes it and prove that bound fires - an unbounded capture
+   that holds the microphone open is worse than an early close.

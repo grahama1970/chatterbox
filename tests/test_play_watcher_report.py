@@ -597,3 +597,36 @@ def test_a_session_ends_only_when_a_stream_it_counted_ends():
     # the remove branch must consult the set before closing the session
     remove_block = src.split('elif "\'remove\'" in line and capture is not None:', 1)[1][:600]
     assert "counted_inputs" in remove_block, remove_block[:300]
+
+
+def test_the_session_clock_is_the_request_and_startup_is_measured_separately():
+    """Item 421: `started` was stamped only after parec had written bytes (a poll loop of up to 10 s), so a 2.6 s prompt
+    whose recorder took 2.3 s to produce first bytes was reported as a 0.27 s span - the startup billed to the prompt -
+    and that number decided whether a session counted as "human silence" or an instrument fault."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "self.started = self.spawned" in src, "the epoch must be the request, not the first bytes"
+    assert "self.startup_s = round(self.file_ready_at - self.spawned, 3)" in src
+    assert '"recorder_startup_s"' in src
+    assert "capture start:" in src            # the measured gap is printed, not inferred
+
+
+def test_a_short_span_names_the_startup_and_the_capture_length():
+    """Item 421's blame rule: a bare 0.25 s constant must not decide that a human was silent. The reason has to carry the
+    two numbers that attribute the fault - the recorder's measured startup and how much audio the capture holds."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "this is an INSTRUMENT fault" in src
+    assert "the recorder's measured startup was" in src
+    assert "the capture holds" in src
+    assert "_capture_seconds(cap.path)" in src
+
+
+def test_capture_seconds_reports_real_audio_length(tmp_path):
+    import sys, wave
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher
+    p = tmp_path / "c.wav"
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000)          # exactly 1 s
+    assert abs(play_watcher._capture_seconds(p) - 1.0) < 0.01
+    assert play_watcher._capture_seconds(tmp_path / "missing.wav") != play_watcher._capture_seconds(tmp_path / "missing.wav")
