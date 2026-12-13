@@ -16224,7 +16224,7 @@ t
        it supplies presence evidence, not automatic speech verification.
    Suites: system python3 475 passed; .venv 467 passed, 2 skipped.
 
-433. [ ] THE ONLY THING LEFT BETWEEN THIS LANE AND A USABLE REPLY IS ONE HUMAN RUN - MAKE IT A SINGLE COMMAND AND RECORD WHAT IT PROVES
+433. [x] THE ONLY THING LEFT BETWEEN THIS LANE AND A USABLE REPLY IS ONE HUMAN RUN - MAKE IT A SINGLE COMMAND AND RECORD WHAT IT PROVES
    STATE OF THE LANE, plainly: everything measurable now works. The entry command runs and reports an outcome; a session
    ends only on a counted stream; the prompt clip is stored; the readout publishes four buckets; test traffic and
    non-human rows are excluded; one command proves the no-speaker path end to end; and since item 432 a reply is usable
@@ -16240,3 +16240,47 @@ t
          material without hand-editing the log.
    REFUTE CONDITION. If the operator runs it and nothing is measured, the item must report the measured reason (which
        bucket, which ended_by, what the span was) rather than declaring the lane broken or asking for a re-run.
+   DONE 2026-12-13. Review: openai/gpt-5.6-luna PASS (/tmp/chatterbox-433-receipt.json), with two test-quality deductions
+   which were then fixed (see below).
+   (a) `bash scripts/reply_try.sh` - no flags. It prints WHAT WOULD COUNT AS PROOF before doing anything (reply_measured,
+       ended_by counted_stream_end and not the 120 s bound, playbacks_in_session == 1, plus the operator's own
+       confirmation) and WHAT WOULD NOT COUNT (empty room, a played recording, a test run, an unconfirmed row), tells the
+       operator to say one line when the prompt plays, checks the window, plays the stored clip, measures, and reports in
+       the lane's own vocabulary plus the receipt path.
+   (b) BOTH PATHS PROVEN LIVE:
+         BUSY   13:35:44 - "BUSY - the window is not clean (rc 8). Nothing was played." Receipt
+                /tmp/reply-try-20261213T183544Z.json: outcome BUSY, proves_reply_path false, why "no playback was made".
+         CLEAN  13:36:18 - window CLEAN, entry UNMEASURED, row 2026-12-13T13:36:32-05:00 no_audible_speech ended_by
+                counted_stream_end span 2.615s playbacks_in_session 1, receipt /tmp/reply-try-20261213T183618Z.json,
+                printed "proves : reply path NO (no usable reply yet) | no-speaker path yes".
+   (c) A receipt is written either way (schema chatterbox.reply_try.v1); for a reply candidate it prints the exact
+       confirm_reply command, so a real reply becomes corpus material without hand-editing the log.
+   A DEFECT FOUND WHILE BUILDING IT: the first version read `measurability` from play_watcher --report, where that key does
+       not exist, so the receipt was full of nulls and the command claimed "no-speaker path no" on a run that had proved
+       it. Figures now come from day_readout.py (which owns measurability) and a missing figure prints CANNOT SAY instead
+       of a false negative.
+   TEST DEDUCTIONS FROM THE REVIEW, BOTH FIXED: the busy test globbed the newest receipt in all of /tmp (order-sensitive)
+       - now it uses CHATTERBOX_RECEIPT_DIR and asserts exactly one receipt in the run's own directory; and the
+       missing-figure test grepped the script's source - now it EXECUTES the command against a stub readout that exits 1
+       and asserts CANNOT SAY is printed and the receipt records proves_no_speaker_path null.
+   REFUTE CONDITION HONOURED: a run that measures nothing reports the bucket, ended_by and span and says plainly that
+       nothing is broken - it does not declare the lane broken or ask for a re-run.
+   Suites: system python3 478 passed; .venv 470 passed, 2 skipped.
+
+434. [ ] ONE HUMAN RUN IS NOW THE ONLY REMAINING INPUT - SO RECORD IT WHEN IT HAPPENS, WITHOUT A CODE CHANGE
+   STATE: 433 shipped the command (`bash scripts/reply_try.sh`, no flags). 432 shipped the acceptance rule (a reply is
+   usable only with the operator's own confirmation). 431 measured that no audio feature can separate a bleed from a soft
+   voice, so the confirmation is the presence signal. The lane's usable count on real evidence is 0 and has never been
+   anything else.
+   WHY THIS IS NEXT: the work that remains is not code, it is one person speaking. What can still go wrong is the
+   BOOKKEEPING around that run - a reply arrives, the operator confirms, and the lane still refuses it for a reason nobody
+   reads, or the confirmation lands against the wrong row. This item makes that failure impossible to miss.
+   WHAT "DONE" MEANS.
+     (a) After a reply_try run that measures a reply, the ONE command printed by the tool (confirm_reply.py) is enough:
+         run it on a scratch copy of the live log and prove the row goes awaiting -> usable with no other step.
+     (b) If confirmation is refused (wrong timestamp, row not found), the tool's refusal names the row it could not find
+         and the rows that DO exist near that timestamp, so a typo does not silently look like a missing reply.
+     (c) A one-line check the operator can run at any time that answers only: has this lane ever recorded a usable human
+         reply, yes or no, and if no, what is it waiting for.
+   REFUTE CONDITION. If (a) needs any hand-editing of the live log, or (b)'s "nearby rows" help is wrong or empty when the
+       timestamp is genuinely wrong, say so and record it rather than shipping a helpful-looking message that misleads.
