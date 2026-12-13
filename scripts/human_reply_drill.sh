@@ -147,6 +147,26 @@ payload = {"row": {"reply_classification": cls, "gap_s": gap,
                    "clock_measured": row.get("clock_measured"),
                    "recorder_lost_s": row.get("recorder_lost_s")},
            "scripted_line": line, "transcript": transcript, "wer": score, "wer_max": wer_max}
+# Item 392: item 391 can report a dead input (input_dead_or_muted / rig_problem). The drill predates it and used to
+# report that as "the watcher did not measure a reply", which blames the speaker for a muted microphone. This verdict
+# is only ever reached when there is NO measured reply, so it cannot hide a pass.
+newest = new[-1] if new else {}
+rig = (newest.get("refusal_code") == "input_dead_or_muted") or bool(newest.get("rig_problem"))
+if rig and cls != "reply_measured":
+    payload["verdict"] = "RIG_FAILURE"
+    # the measurement travels with the verdict (item 392b), not only inside the sentence
+    payload["capture_peak"] = newest.get("capture_peak")
+    payload["dead_input_bound"] = newest.get("dead_input_bound")
+    payload["refusal_code"] = newest.get("refusal_code")
+    payload["why"] = (f"the microphone was not hearing the room: {newest.get('refusal_code')!r} with a loudest "
+                      f"frame of {newest.get('capture_peak')} against the {newest.get('dead_input_bound')} bound. "
+                      f"This is NOT a judgement of the speaker - nothing was recorded, so speaking again before the "
+                      f"input is fixed would fail the same way. Check the source device, its mute state and its "
+                      f"level, then re-run this drill.")
+    print(json.dumps(payload, indent=2))
+    before = json.loads(pathlib.Path(before_path).read_text()) if pathlib.Path(before_path).is_file() else {}
+    print("counts before:", json.dumps(before.get("counts", {})))
+    sys.exit(6)
 ok = cls == "reply_measured"
 if score is not None:
     ok = ok and score <= wer_max

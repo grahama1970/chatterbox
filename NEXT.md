@@ -14666,3 +14666,53 @@ t
         the new verdict would never have fired. The check now runs immediately after loading, before any render guard.
         Verified: dead capture + render -> input_dead_or_muted, and dead + render + playback_end_s None -> the same.
    Lane suite: 379 passed.
+
+392. [x] THE DRILL MUST NOT BLAME THE SPEAKER FOR A RIG FAILURE
+   WHY THIS IS NEXT, with the evidence that raised it. Item 391 added refusal_code input_dead_or_muted (a capture whose
+   loudest frame is under 1e-5 cannot have heard anything). scripts/human_reply_drill.sh predates it: its verdict block
+   reduces every classification other than reply_measured to "the watcher did not measure a reply", so a muted or
+   unplugged microphone would be reported to the human as a failed attempt at speaking. This drill is the ONLY route to
+   the lane's immutable goal - one human voice - so a verdict that blames the person for a dead input burns the one run
+   the lane depends on.
+   WHAT "DONE" MEANS.
+     (a) The drill distinguishes the rig failure: a newest row with refusal_code input_dead_or_muted (or rig_problem
+         true) yields its own verdict, its own exit code, and a message saying the microphone was not hearing the room
+         and that this is NOT a judgement of the speaker.
+     (b) It prints the capture peak and the bound from that row, so the operator can see the measurement rather than a
+         claim.
+     (c) Proven on fixtures: a row carrying input_dead_or_muted yields the rig verdict with the peak/bound printed; a
+         row carrying no_audible_speech still yields the existing "did not measure a reply" failure unchanged.
+   REFUTE CONDITION. If the rig verdict can fire on a row that DOES contain a measured reply (reply_measured), it must
+   be dropped in favour of the reply - a rig warning that hides a real pass would turn the lane's only success signal
+   into a failure.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-392-receipt.json, verdict captured on the SECOND
+   dispatch - the first capture was truncated before its verdict line, which gh-land correctly refused).
+   (a) The drill now distinguishes a rig failure: a newest row whose refusal_code is input_dead_or_muted (or whose
+       rig_problem is true) and whose classification is not reply_measured yields verdict RIG_FAILURE and exit code 6,
+       with the message "the microphone was not hearing the room ... this is NOT a judgement of the speaker".
+   (b) The measurement travels with the verdict as fields: capture_peak, dead_input_bound, refusal_code.
+   (c) Proven by running the drill's own embedded body against fixtures: dead-input row -> rc 6 / RIG_FAILURE with the
+       not-a-judgement clause and both fields; no_audible_speech row -> rc 5 / FAIL, unchanged.
+   Refute condition held in the code: the branch is `if rig and cls != "reply_measured"`, so a measured reply can never
+   be turned into RIG_FAILURE - the lane's only pass signal cannot be hidden by a rig warning.
+   The test runs the real embedded body (not a paraphrase of it), so it fails if the branch is removed or reordered.
+   Lane suite: 380 passed.
+
+393. [ ] CHECK THE MICROPHONE BEFORE SPENDING THE HUMAN RUN
+   WHY THIS IS NEXT. Item 392 makes a dead input honest AFTER the attempt. But the drill still asks the operator to speak
+   first and only then discovers the input was dead - and this drill is the single route to the lane's goal, so the run
+   it burns is the scarce resource. The measured facts from tonight: the dead-input bound is 1e-5, the live room sits at
+   0.00049 (about 49x above it), and the bar the reply must clear is 0.003 (the absolute floor, which decides on this
+   rig). Those three numbers are enough to pre-flight the rig in one second, before anyone is asked to speak.
+   WHAT "DONE" MEANS.
+     (a) Before playing the clip the drill takes a short capture and checks its loudest frame against the dead-input
+         bound; if the input is dead it exits with the rig verdict (item 392's code/message) and never asks the
+         speaker to speak.
+     (b) It prints the measured room level beside the bar the reply must clear, so the operator can see the headroom
+         (tonight: ~0.00049 room against a 0.003 bar) rather than being told to "speak up".
+     (c) Proven both ways: with a dead input the drill refuses before the prompt appears (no "speak toward the
+         microphone" line, exit 6); with the live room it proceeds and prints the measured level and the bar.
+   REFUTE CONDITION. If the pre-flight capture would fight the watcher unit for the microphone (the known one-speaker
+   constraint: a second parec while the unit runs gets near-silence), the pre-flight must instead read the level from
+   the unit's own most recent capture rather than opening a second stream - a pre-flight that makes the real capture
+   silent would be worse than no pre-flight.

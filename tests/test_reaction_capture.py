@@ -420,3 +420,36 @@ def test_a_dead_capture_with_a_render_is_still_reported_as_dead(tmp_path):
     # and with no playback_end_s it must still be the dead verdict, not a render-not-found exit
     out2 = rc.detect(silence, None, 4.0, 0.30, 4.0, render)
     assert out2["refusal_code"] == "input_dead_or_muted", out2
+
+
+def test_the_drill_reports_a_rig_failure_instead_of_blaming_the_speaker(tmp_path):
+    """Item 392: this drill is the only route to the lane's goal (one human voice). A dead input reported as "you did
+    not speak" burns the one run the lane has. Runs the drill's own verdict body against fixture logs."""
+    import json, re, subprocess
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "human_reply_drill.sh").read_text()
+    body = re.search(r"<<'PY'\n(.*?)\nPY\n", src, re.S).group(1)
+    bp = tmp_path / "body.py"
+    bp.write_text(body)
+
+    def run(rows, label):
+        log = tmp_path / f"{label}.jsonl"
+        log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        before = tmp_path / "before.json"
+        before.write_text("{}")
+        r = subprocess.run([sys.executable, "-", str(log), "0", "line", "0.5", str(before),
+                            str(Path(__file__).resolve().parents[1] / "scripts")],
+                           stdin=bp.open(), capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    rc, out = run([{"reply_classification": "input_dead_or_muted", "refusal_code": "input_dead_or_muted",
+                    "rig_problem": True, "capture_peak": 0.0, "dead_input_bound": 1e-05,
+                    "at": "2026-12-13T04:40:00-05:00", "attempt": 1, "playbacks_in_session": 1}], "dead")
+    assert rc == 6, (rc, out)
+    assert "RIG_FAILURE" in out, out
+    assert "NOT a judgement of the speaker" in out, out
+    assert '"capture_peak": 0.0' in out and "1e-05" in out, out
+
+    # a normal refusal keeps its existing verdict and code: the rig branch must not swallow it
+    rc2, out2 = run([{"reply_classification": "no_audible_speech", "at": "2026-12-13T04:41:00-05:00",
+                      "attempt": 1, "playbacks_in_session": 1}], "speechless")
+    assert rc2 == 5 and '"verdict": "FAIL"' in out2, (rc2, out2)
