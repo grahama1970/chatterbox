@@ -16355,6 +16355,32 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+438. [x] THE "ASK THE OPERATOR ABOUT WORDLESS ROWS" GAP IS REAL BUT UNFIXABLE WITHOUT ATTRIBUTION - MEASURED, CHANGE REVERTED
+   HYPOTHESIS (raised by 437, tested here): the classifier deliberately bins some real replies as unmeasurable_no_words,
+   and those rows are finalised with NO human prompt at all, so a reply the recogniser missed would silently vanish and
+   never reach item 432's confirmation step.
+   MEASURED 2026-12-13 (.venv, on every unmeasurable_no_words row in the live log):
+     9 rows carry that class. 3 of them hold voice-band energy a lower floor would have kept:
+       11:19:42  band 0.322  dur 1.00
+       11:20:51  band 0.582  dur 0.60
+       17:28:04  band 0.360  dur 0.42   <- 11 minutes after attempt #1 of the human run
+     So the gap is real and not hypothetical: a row with voice-band energy was finalised with nobody asked.
+   WHY IT WAS NOT SHIPPED: reading the same three rows' own fields shows they cannot support a confirmation:
+       all three  turn_id = None          -> not attributed, so "do not know which turn it answered"
+       two of three  playbacks_in_session = 2  -> a merged session, which item 419 forbids counting
+       one records   playback_end_s = 0.267   -> on a 2.6015 s prompt, so its playback position is not credible
+     A confirmation against those rows would attach a person's word to evidence that cannot be tied to a playback - the
+     defect items 407/408 refused twice. The candidate rule was implemented, produced an EMPTY awaiting list against the
+     live log (the operator would still never be asked), and was REVERTED in the same session rather than shipped as dead
+     code. play_watcher.py was verified byte-identical to the landed version afterwards (sha256 db55ec1c55483410...).
+   WHAT THIS MEANS FOR THE ONE HUMAN RUN: the rows a person could confirm are exactly the ones with a turn id and a single
+     playback - which is what reply_try.sh produces (attributed row, playbacks_in_session 1, counted_stream_end). The 3
+     wordless rows above came from earlier ad-hoc drills, not from the shipped command.
+   RE-OPEN CONDITION: if a reply_try run produces an unmeasurable_no_words row WITH a turn id, playbacks_in_session 1 and a
+     credible playback_end_s, then the operator CAN and SHOULD be asked about it - that is a new measurement, and this
+     item's refutation does not cover it.
+   Suites after the revert: system python3 488 passed; .venv 480 passed, 2 skipped.
+
 437. [x] THE SPEECH-BAND SAFEGUARD CANNOT SEPARATE A VOICE FROM RUMBLE - CLOSED AS A MEASURED NEGATIVE RESULT, AND THE FLOOR STAYS CONSERVATIVE
    CORRECTION FIRST, because this item was opened on a number of MINE that was wrong: it claimed real speech measures 0.23
    (and that the highest rumble row measures 0.144). Both came from calling speech_band_share(path, start, DURATION) with
