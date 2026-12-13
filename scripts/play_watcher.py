@@ -393,8 +393,10 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     markers = [r for r in raw_rows if r.get("mechanism_started")]
     # Item 395: a refused pre-flight is a trace, not a capture - excluded from sessions and rates, counted on its own.
     refusal_traces = [r for r in raw_rows if r.get("reply_classification") == "drill_refused_rig"]
+    # Item 398: a prompt record says which clip prompted a run. It is not a session and moves no rate.
+    prompt_records = [r for r in raw_rows if r.get("reply_classification") == "drill_invoked"]
     rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")
-            and r.get("reply_classification") != "drill_refused_rig"]
+            and r.get("reply_classification") not in ("drill_refused_rig", "drill_invoked")]
     excluded = 0
     if since:
         # A measurement window must be able to exclude rows written before it; otherwise a test playback
@@ -538,6 +540,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "liveness_boundary_source": boundary_source,
                   "mechanism_markers": len(markers),
                   "refused_attempts": len(refusal_traces),
+            "drill_invocations": len(prompt_records),
+                  "drill_invocations": len(prompt_records),
+                  "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
@@ -661,6 +666,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                   "largest_gap_s": round(biggest, 1),
                   "refused_attempts": len(refusal_traces),
+            "drill_invocations": len(prompt_records),
+                  "drill_invocations": len(prompt_records),
+                  "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "continuous": continuous,
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
@@ -706,6 +714,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "rows": attempts,
             # Item 395: refused pre-flights are a trace, not sessions. Their own number, never inside `rows`.
             "refused_attempts": len(refusal_traces),
+            "drill_invocations": len(prompt_records),
             "playbacks_observed": playbacks,
             "reply_measured": reply_measured,
             "no_audible_speech": no_speech,

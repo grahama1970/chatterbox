@@ -604,3 +604,66 @@ def test_a_missing_render_gives_one_actionable_step_not_a_flag_list(tmp_path):
     assert "render not found" in err, err
     assert "next:" in err, err                       # one next step, named
     assert "--sink" not in err and "usage" not in err.lower(), err   # not a flag list
+
+
+def test_a_reply_can_be_tied_to_the_clip_that_prompted_it(tmp_path):
+    """Item 398: the drill synthesizes its prompt clip at run time, and nothing recorded it, so a measured reply could
+    not be attributed to its prompt. The row now names the clip, its provenance and (for a synthesized clip) the text,
+    and the clip is copied somewhere durable."""
+    import json, subprocess, wave
+    helper = Path(__file__).resolve().parents[1] / "scripts" / "drill_provenance.py"
+    watcher = Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"
+    clip = tmp_path / "prompt.wav"
+    with wave.open(str(clip), "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
+        w.writeframes(b"\x00\x01" * 2205)
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"at": "2026-12-12T18:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0},
+        {"at": "2026-12-12T18:05:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+         "reply_classification": "no_audible_speech"},
+    ]))
+
+    def counts():
+        q = subprocess.run([sys.executable, str(watcher), "--report", "--log", str(log)],
+                           capture_output=True, text=True)
+        d = json.loads(q.stdout)
+        return (d["counts"]["rows"], d["counts"]["playbacks_observed"],
+                d["counts"]["reply_measured"], d["counts"]["drill_invocations"])
+
+    before = counts()
+    durable = tmp_path / "durable"
+    r = subprocess.run([sys.executable, str(helper), "--log", str(log), "--render", str(clip),
+                        "--provenance", "synthesized locally from the line with espeak-ng",
+                        "--line", "The kettle is on the counter and the tea is ready",
+                        "--durable-dir", str(durable)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    row = json.loads(log.read_text().splitlines()[-1])
+    assert row["reply_classification"] == "drill_invoked"
+    assert row["attempt"] is None and row["playbacks_in_session"] is None
+    assert Path(row["render_used"]).is_file(), row            # durable copy actually exists
+    assert Path(row["render_used"]).parent == durable, row
+    assert row["render_line"] == "The kettle is on the counter and the tea is ready"
+    assert "synthesized" in row["render_provenance"]
+    assert row["render_durable"] is True
+
+    after = counts()
+    assert after[:3] == before[:3], (before, after)          # sessions, playbacks, replies unchanged
+    assert after[3] == before[3] + 1, (before, after)         # counted on its own
+
+    # the refute condition: deleting the clip must not make the row unreadable
+    Path(row["render_used"]).unlink()
+    kept = json.loads(log.read_text().splitlines()[-1])
+    assert kept["render_line"] and "synthesized" in kept["render_provenance"], kept
+
+
+def test_a_prompt_record_names_no_clip_it_could_not_verify(tmp_path):
+    """A missing render is refused rather than recorded as if it existed."""
+    import subprocess
+    helper = Path(__file__).resolve().parents[1] / "scripts" / "drill_provenance.py"
+    r = subprocess.run([sys.executable, str(helper), "--log", str(tmp_path / "l.jsonl"),
+                        "--render", str(tmp_path / "absent.wav"), "--provenance", "explicit",
+                        "--line", "x"], capture_output=True, text=True)
+    assert r.returncode != 0, r.stdout
+    assert "does not exist" in (r.stdout + r.stderr)
+    assert not (tmp_path / "l.jsonl").exists(), "no row may be written for a clip that does not exist"

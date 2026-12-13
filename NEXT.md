@@ -14853,7 +14853,7 @@ t
    midnight); --plan and the two fixture tests cover the interface, and the human run is item 359.
    Lane suite: 386 passed.
 
-398. [ ] A REPLY MUST NAME THE CLIP THAT PROMPTED IT
+398. [x] A REPLY MUST NAME THE CLIP THAT PROMPTED IT
    WHY THIS IS NEXT. Item 397 lets the drill synthesize its prompt clip into a temp file, and nothing records which clip
    was used: the row carries the transcript, the reference text and the capture, but not the render. So a measured reply
    cannot be tied to the prompt that produced it, and a temp clip left in /tmp is indistinguishable from one that was
@@ -14868,3 +14868,30 @@ t
    REFUTE CONDITION. If naming the render on the row would change any rate or require the render to exist forever (e.g.
    the row becomes unreadable after cleanup), the render must be recorded as TEXT provenance rather than a hard path -
    a row that breaks when a temp file is cleaned is worse than a row that names the prompt without a path.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-398-receipt.json, verdict captured).
+   (a) scripts/drill_provenance.py records the clip a run used: render_used (durable copy when one was made),
+       render_as_invoked (the temp path actually played), render_provenance, render_line (the text), render_durable,
+       sink, mic, wait_s - as a drill_invoked row with attempt null. The drill calls it before playback.
+   (b) A synthesized clip is copied to a durable directory (outputs/prompts), proven: render_used pointed inside the
+       durable dir and the file existed on disk.
+   (c) Proven end-to-end on a /tmp copy of the live log: rows 30 -> 30, playbacks 54 -> 54, reply_measured 1 -> 1, while
+       drill_invocations 0 -> 1 and window.last_prompt named the durable clip.
+   Refute condition held: after deleting the durable clip, the row still carries render_line and render_provenance, and
+   a missing render is REFUSED rather than recorded (rc != 0, no row written).
+   Lane suite: 388 passed.
+
+399. [ ] PROMPT CLIPS MUST NOT ACCUMULATE FOREVER
+   WHY THIS IS NEXT. Item 398 copies every synthesized prompt clip into outputs/prompts and makes the row point at it.
+   Nothing prunes them: each drill run leaves a ~115 KB wav (measured tonight: 57,363 frames at 22,050 Hz, 114,770
+   bytes), and the lane is run by hand repeatedly. Left alone this grows without anyone noticing, which is how the
+   readouts directory would also have grown if item 376 had not dated every receipt.
+   WHAT "DONE" MEANS.
+     (a) A stated retention rule for prompt clips (age-based), implemented as a command that reports what it WOULD
+         delete and only deletes with --execute.
+     (b) It never deletes a clip that a row still names as the prompt of a MEASURED reply: those stay, because they are
+         the evidence for the lane's one success signal.
+     (c) Proven on a synthetic tree: old unused clips are listed (and removed with --execute), a clip referenced by a
+         reply_measured row survives, and the row's text provenance still reads after its clip is gone.
+   REFUTE CONDITION. If identifying "used by a measured reply" requires reading every row of a growing log for every
+   file, the rule must state that cost and cache the answer - a pruning command that gets slower every run becomes the
+   thing nobody runs, which is the same failure as no pruning at all.

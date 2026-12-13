@@ -128,6 +128,12 @@ if [[ "$PREFlight_RC" -eq 7 ]]; then
   echo "   produces, and a dead input will be reported as RIG_FAILURE rather than as a failed attempt by you)" >&2
 fi
 
+# Item 398: record WHICH clip prompts this run, with text provenance, before anything plays - so a reply measured a
+# few seconds later can be tied to its prompt even after the clip itself is cleaned up.
+python3 "$HERE/drill_provenance.py" --log "$LOG" --render "$RENDER" --provenance "$RENDER_SOURCE" \
+  --line "$LINE" --sink "$SINK" --mic "$SOURCE" --wait "$WAIT" >/dev/null \
+  || echo "  (warning: could not record the prompt provenance; the run continues but this reply will not name its clip)" >&2
+
 echo "=== playing the render ($(basename "$RENDER")) through $SINK"
 paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }
 
