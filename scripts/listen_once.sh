@@ -20,7 +20,7 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 LOG=${CHATTERBOX_LOG:-/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl}
-WINDOW_S=${CHATTERBOX_WINDOW_S:-12}
+WINDOW_S=${CHATTERBOX_WINDOW_S:-20}
 MAX_WAIT_S=${CHATTERBOX_MAX_WAIT_S:-20}
 
 # A turn id by DEFAULT: a reply nobody can attribute is not corpus material (item 408), and asking a person to invent
@@ -99,13 +99,18 @@ row_at = ((payload or {}).get("row") or {}).get("at")
 if row_at:
     q = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve().parent / "chain_receipt.py"),
                         "--at", row_at, "--json"], capture_output=True, text=True)
+    print(f"  row     : {row_at}")
+    rec = pathlib.Path(f"/tmp/listen-once-{turn}.chain.json")
     if q.returncode == 0:
-        rec = pathlib.Path(f"/tmp/listen-once-{turn}.chain.json")
         rec.write_text(q.stdout)
         d = json.loads(q.stdout)
-        print(f"  row     : {row_at}")
         print(f"  corpus  : eligible={d['corpus_decision']['corpus_eligible']} - {d['corpus_decision']['why']}")
         print(f"  receipt : {rec}")
+    else:
+        # Item 415(b): the person's word and the instrument's evidence must agree. If the chain receipt disagrees, say
+        # so here rather than printing an outcome with no backing - silence would read as agreement.
+        rec.write_text(q.stdout + "\n--- stderr ---\n" + q.stderr)
+        print(f"  receipt : {rec} (the chain receipt DISAGREES with this outcome - read it before trusting the word)")
 print(f"  turn    : {turn}")
 sys.exit(0 if word == "PASS" else (1 if word == "UNMEASURED" else (6 if word == "RIG_FAILURE" else 8)))
 PY

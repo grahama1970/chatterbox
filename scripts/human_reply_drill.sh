@@ -171,7 +171,14 @@ if [[ "$NO_WINDOW_GUARD" -eq 0 ]]; then
       echo "Nothing was played and your voice was not wasted - re-run when the window has cleared." >&2
       exit 8
     fi
-    WAIT_S=$(python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" --json | python3 -c "import json,sys;print(max(1,int(json.load(sys.stdin)['wait_s']+0.999)))" 2>/dev/null || echo 0)
+    # Item 415b, found live by bash -x: this line used to be `... | python3 -c ... || echo 0`, which appended a SECOND
+    # value on failure, so WAIT_S became "20\n0" and `sleep` rejected it instantly ("invalid time interval"). The run
+    # then re-checked immediately, still found the window busy, and refused - telling the person the window was busy
+    # when in fact the drill had never waited at all. One value or a clean failure, never two.
+    WAIT_S=$(python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" --json 2>/dev/null \
+             | python3 -c "import json,sys; d=json.load(sys.stdin); print(max(1,int(d.get('wait_s',0)+0.999)))" 2>/dev/null \
+             | head -1)
+    [[ "$WAIT_S" =~ ^[0-9]+$ ]] || WAIT_S=1
     echo "  waiting ${WAIT_S}s for the capture window to clear (stated deliberately: a hidden wait is not a kindness)" >&2
     sleep "$WAIT_S"
     # Review finding (item 413): warning and continuing after the wait recreated the very defect this item exists to
@@ -222,9 +229,20 @@ if [[ -n "$FROM_ROW" ]]; then
   echo "  (--from-row: the row already exists; not waiting for the watcher)"
 else
 echo "waiting for the watcher to write its row (up to 70s)..."
+# Item 415: wait for a MEASUREMENT, not merely for the log to grow. This drill writes its own drill_invoked provenance
+# row first, so `wc -l` grew immediately and the loop broke before the session row existed - the entry then reported
+# "no row" for a run that had in fact measured one 13 s later. Only a row that records a session counts.
 for _ in $(seq 1 70); do
-  now=$(wc -l < "$LOG" 2>/dev/null || echo 0)
-  [[ "$now" -gt "$ROWS_BEFORE" ]] && break
+  if python3 - "$LOG" "$ROWS_BEFORE" <<'PYWAIT'
+import json, sys
+log, before = sys.argv[1], int(sys.argv[2] or 0)
+skip = {"heartbeat", "mechanism_started", "drill_invoked", "drill_refused_rig", "playback_ignored",
+        "annotation", "retraction"}
+rows = [json.loads(l) for l in open(log) if l.strip()] if log else []
+measured = [r for r in rows[before:] if r.get("reply_classification") not in skip and not r.get("heartbeat")]
+sys.exit(0 if measured else 1)
+PYWAIT
+  then break; fi
   sleep 1
 done
 fi

@@ -24,7 +24,12 @@ import pathlib
 import sys
 
 LOG = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl")
-WINDOW_S = 12.0        # the watcher records 10 s after a playback ends; 12 leaves room for the row to be written
+# Item 415, measured: one `paplay` creates exactly ONE sink-input (pactl subscribe during a drill showed a single
+# #1353339 new -> playbacks_in_session 1), so a "2 playbacks" session is never the player duplicating itself. It happens
+# when a run starts while the PREVIOUS session is still live: the watcher's session outlives its own capture window by
+# the 4 s speech deadline, so a 12 s guard window let a run begin inside a live session and merge with it. The default
+# must cover playback end + capture window (10 s) + speech deadline (4 s) + margin.
+WINDOW_S = 20.0        # playback end + the watcher's 10 s capture window + 4 s speech deadline + margin
 
 
 def _parse(stamp: str) -> datetime.datetime | None:

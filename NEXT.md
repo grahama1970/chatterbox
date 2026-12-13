@@ -15530,3 +15530,55 @@ t
    REFUTE CONDITION. If producing UNMEASURED requires the same human voice as PASS, the item records NOT RUN with that
    dependency named - the front door's success path may remain unexercised rather than be demonstrated by a fixture and
    called done.
+   PART DONE 2026-12-13 - the item stays OPEN. Code landed with reviewer openai/gpt-5.6-luna PASS scoped to the code
+   (/tmp/chatterbox-415c-receipt.json), after a first review FAILED the item for the reason recorded below.
+   (a) MET, by a real invocation with no flags: `bash scripts/listen_once.sh` at 11:55:30 printed
+         RESULT: UNMEASURED
+         row     : 2026-12-13T11:55:43-05:00
+         receipt : /tmp/listen-once-turn-20261213T115530.chain.json (the chain receipt DISAGREES with this outcome ...)
+       so the success path OPENS and the entry refuses to call it a pass.
+   (c) MET: that run and the 11:54:57 run are annotated TEST_TRAFFIC ({"no_person_spoke": true, "produced_by":
+       "scripts/listen_once.sh"}), so a no-speaker run cannot later read as the room being silent.
+   (b) NOT MET, and this is why the item is still open: the session landed as unmeasurable_rig_audio_joined with
+       playbacks_in_session 2, so the chain receipt legitimately DISAGREES. The entry reports that disagreement instead of
+       hiding it - correct behaviour - but the clause asks for agreement, and agreement is impossible while every run
+       merges.
+   THREE DEFECTS THIS ITEM FOUND AND FIXED (each proven live, not by fixture):
+     1. The drill never actually waited. Its wait extraction was `$(clean_window ... | python3 -c ... || echo 0)`, which
+        appended a second value, so WAIT_S was the two-line string "20
+0"; `sleep '20
+0'` died instantly with
+        "invalid time interval", the recheck ran at once, and the drill refused claiming the window was busy. bash -x
+        showed it. Now one value, head -1, and an integer guard defaulting to 1.
+     2. The guard's 12 s window was shorter than a watcher session (playback end + 10 s capture + 4 s speech deadline),
+        so a run could begin inside a live session. Default is now 20 s with that lifecycle written into the code.
+     3. The entry dropped a RIG_FAILURE payload (it carries no "row") and told the person "nobody's voice was captured"
+        for a MUTED MICROPHONE - item 392's failure at the front door. Fixed, re-proven: RESULT: RIG_FAILURE, rc 6.
+   MEASURED FACT for the next item: `pactl subscribe` during ONE drill showed exactly one `Event 'new' on sink-input
+       #1353339` and the watcher then recorded playbacks_in_session 1 (no_audible_speech). The player does not duplicate
+       itself, so "playbacks 2" comes from the watcher's own accounting, not from paplay.
+   Suites: system python3 434 passed; .venv 426 passed, 2 skipped.
+
+416. [ ] ONE PROMPT STILL COUNTS AS TWO PLAYBACKS, SO NO RUN CAN EVER BE A MEASURABLE SESSION
+   WHY THIS IS NEXT. It is the only thing standing between the lane and a measurable session: every run through the entry
+   ends as unmeasurable_rig_audio_joined (playbacks_in_session 2), which is why item 415(b) cannot be satisfied and why
+   the lane has still never measured a human reply. Item 413 stopped runs from starting inside a live session, and the
+   default window now covers a whole session - yet the count is still 2 on a window that sat idle for 28 s.
+   EVIDENCE ALREADY IN HAND (do not re-derive it):
+     - One `paplay` produces exactly ONE sink-input: `pactl subscribe` during a drill showed a single
+       `Event 'new' on sink-input #1353339`, and that session logged playbacks_in_session 1 / no_audible_speech.
+     - A direct drill run also logged playbacks_in_session 1 / no_audible_speech (11:52:49, end_s 2.571).
+     - Runs through listen_once, and the bash -x drill, logged playbacks 2 (11:54:57 end_s 11.171; 11:55:43 end_s 3.099).
+     - The watcher's counter increments `in_session` on EVERY 'new' event for the watched sink, and when `_sink_for_input`
+       cannot resolve the input id it treats the playback as matching ("got is None" -> matches = True) and counts it.
+   WHAT "DONE" MEANS.
+     (a) The cause is named from a measurement, not a theory: capture `pactl subscribe` for one full listen_once run and
+         show which two events the watcher counted, with their sink-input ids and sinks.
+     (b) A fix that makes the count honest: either resolve every input id to its sink before counting, or count a
+         playback once per stream and prove it with that capture.
+     (c) One listen_once run on an idle window ends with playbacks_in_session 1 and a chain receipt that AGREES, which
+         closes item 415(b).
+   REFUTE CONDITION. If the second "playback" turns out to be a real audio stream started by the lane itself (the
+   chatterbox service, a cue, a second player), record it as such and make the instrument refuse to call that session
+   measurable - do not paper over it by loosening the counter, because a counter relaxed to make runs pass is how a
+   merged session becomes a fake reply.
