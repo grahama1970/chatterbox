@@ -15020,7 +15020,7 @@ t
    Also closed while doing it: the independent recount() in tests had to learn the same contract (a retraction is not a
    session; a retracted row is withheld) or it was measuring a different lane than the report. Lane suite: 393 passed.
 
-403. [ ] THE ONE REMAINING "REPLY" HAS NEVER BEEN EXAMINED
+403. [x] THE ONE REMAINING "REPLY" HAS NEVER BEEN EXAMINED
    WHY THIS IS NEXT, with the exact evidence. After retracting the synthetic row, the live log's entire claim to having
    measured a human reply is ONE row:
        2026-12-12T18:17:01-05:00 reply_measured gap 1.587, transcript empty
@@ -15038,3 +15038,45 @@ t
    REFUTE CONDITION. If the capture no longer exists or cannot be distinguished from the render, the verdict is
    UNKNOWN and the row must NOT keep counting as a measured reply - an unattributable row is exactly what the lane has
    been calling a number without evidence.
+   DONE 2026-12-13. VERDICT: UNKNOWN - the refute condition held, so the row was retracted.
+   EVIDENCE, measured on /mnt/storage12tb/skills/chatterbox-speak/outputs/watch-20261212T180840/capture-09.wav
+   (12.90 s, 44.1 kHz, exists), detector segment 4.62-5.80 s:
+     - peak 0.0323, rms 0.0073, zcr 0.0190. The RENDER's own segment (0.00-2.80 s) measures zcr 0.0208, and the
+       quiet stretch between them measures 0.0167: the candidate is not speech-like where speech differs from a
+       reverberant render.
+     - periodicity: 21% of frames periodic (autocorrelation > 0.45) in the detector segment, and 21% in the render
+       itself. Pitch track is unstable (65-220 Hz) against the render's stable 120-133 Hz. A voice would stand out;
+       this does not.
+     - band energy: 48.6% below 200 Hz with a 76 Hz peak - rumble, not formant structure.
+     - level: rms 0.0073 is 1.6x the later room baseline in the same file (0.0045 at 9.0-10.5 s), i.e. barely above
+       the room the capture was taken in.
+     - transcript: none on the row; ASR NOT RUN (faster-whisper is not installed; transcription is faster-whisper
+       only, so no substitute was used).
+   ACTION. Retracted with scripts/retract_row.py. The guard from item 402 fired first and was right to: a published
+   readout (readout-20261213T030734281881Z.json) counted that row as its reply_measured 1, though the timestamp itself
+   appeared only as a window-gap boundary. --force recorded cited_by, and a fresh readout was produced in the same
+   step so no live receipt claims it. Live log now: reply_measured 0, retractions 2, withheld
+   ['2026-12-12T18:17:01-05:00', '2026-12-13T10:09:35-05:00'].
+   NEW RECEIPT read back from latest.json (readout-20261213T151737668772Z.json): rows 33, playbacks 54,
+   reply_measured 0, no_speech 8, rig_audio 13, unclassified 0, retractions 2, day_status exercised, soundness OK,
+   human_replies 0 with the statement that no row carries both a turn_id and a measured clock.
+   THE LANE'S HONEST POSITION NOW: it has never measured a human reply. Every number it can show is either a render,
+   a room, or silence - and it says so.
+
+404. [ ] THE LANE CANNOT HEAR WORDS AT ALL
+   WHY THIS IS NEXT, with the evidence that raised it. Item 403's decisive check - "did anyone speak?" - could not be
+   run: faster-whisper is not installed here, and transcription is faster-whisper only (no whisper-1 API, no
+   openai-whisper, no whisperx). So every verdict about a candidate reply rests on energy and periodicity statistics,
+   which is exactly how an espeak drone was called a reply twice in one day. Statistics said UNKNOWN; a transcript
+   would have said so in words.
+   WHAT "DONE" MEANS.
+     (a) faster-whisper (CTranslate2) is installed and a local model is cached, in the lane's own venv, with the
+         operator's bounds: one model per process, an explicit timeout, a memory cap, no parallel fan-out.
+     (b) A command transcribes one capture (or a time range of one) and prints the text plus segment times, so a
+         candidate reply can be judged by words instead of only by numbers.
+     (c) Proven on a file whose content is known: the espeak prompt clip used in item 400's rehearsal must transcribe
+         back to the words that were synthesized, and the 4.62-5.80 s segment of capture-09.wav must be reported as
+         no speech (or with the words if there are any - which would reopen item 403).
+   REFUTE CONDITION. If the model cannot be obtained offline within a bounded attempt, the item records NOT RUN with
+   the exact failure and the lane keeps using statistical verdicts - but then every verdict must say "ASR unavailable"
+   in the same sentence, instead of quietly implying the audio was fully examined.
