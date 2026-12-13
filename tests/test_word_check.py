@@ -90,3 +90,39 @@ def test_the_check_can_be_disabled_and_skips_non_candidates(tmp_path):
                                  word_check_enabled=False) == (None, {})
     assert pw.classify_candidate(False, str(p), {"start_s": 0.0, "duration_s": 1.0}) == (None, {})
     assert pw.classify_candidate(True, str(p), None) == (None, {})
+
+
+def test_an_annotation_adds_evidence_without_moving_a_count(tmp_path):
+    """Item 407: a row that survived examination must carry the evidence that justified keeping it - and gaining that
+    provenance must not change what the row counts as."""
+    import json, subprocess
+    watcher = ROOT / "scripts" / "play_watcher.py"
+    annotate = ROOT / "scripts" / "annotate_row.py"
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"at": "2026-12-13T10:44:56-05:00", "attempt": 1, "playbacks_in_session": 1,
+                               "reply_classification": "reply_measured", "gap_s": 1.885,
+                               "capture": "capture-41.wav"}) + "\n")
+
+    def counts():
+        q = subprocess.run([sys.executable, str(watcher), "--report", "--log", str(log)],
+                           capture_output=True, text=True)
+        assert q.returncode == 0, q.stderr
+        d = json.loads(q.stdout)
+        return d["counts"], d["window"]
+
+    before, _ = counts()
+    q = subprocess.run([sys.executable, str(annotate), "--log", str(log), "--at", "2026-12-13T10:44:56-05:00",
+                        "--verdict", "HUMAN_REPLY", "--evidence", '{"transcript": "I don'+"'"+'t know."}',
+                        "--reason", "examined", "--execute"], capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+    after, win = counts()
+    assert after["reply_measured"] == before["reply_measured"] == 1     # provenance must not change the number
+    assert after["rows"] == before["rows"]
+    assert after.get("annotations") == 1
+    assert win["annotated_ats"] == ["2026-12-13T10:44:56-05:00"]
+
+    # an empty or non-JSON evidence blob is refused: an annotation without evidence is the thing it exists to prevent
+    bad = subprocess.run([sys.executable, str(annotate), "--log", str(log), "--at", "2026-12-13T10:44:56-05:00",
+                          "--verdict", "UNKNOWN", "--evidence", "not json", "--reason", "x"],
+                         capture_output=True, text=True)
+    assert bad.returncode == 4, bad.stderr

@@ -15186,7 +15186,7 @@ t
    reason naming the interpreter defect. Reply count after retraction: 1 - and that remaining row is unexamined, which
    is item 407, not something to leave implied.
 
-407. [ ] THE ROW AT 10:44:56 HAS NEVER BEEN EXAMINED, AND THE CHECK THAT COULD DO IT NOW WORKS
+407. [x] THE ROW AT 10:44:56 HAS NEVER BEEN EXAMINED, AND THE CHECK THAT COULD DO IT NOW WORKS
    WHY THIS IS NEXT, with the exact evidence. After retracting the two known false replies and my own test's false reply,
    the log still carries ONE unretracted reply_measured row:
        2026-12-13T10:44:56-05:00 reply_measured gap 1.885
@@ -15206,3 +15206,48 @@ t
    REFUTE CONDITION. If the transcript contains the render's own words ("The kettle is on the counter..."), the row is
    the render and must be retracted - a recogniser repeating the prompt back is the strongest possible evidence that the
    capture measured the clip, not a listener.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-407-receipt.json, verdict captured),
+   with a caveat recorded below rather than smoothed away.
+   (a) EXAMINED. Capture watch-20261212T230712/capture-41.wav (15.50 s). Reply window 7.50-8.34 s transcribes to
+       "I don't know." under TWO models: base.en (avg_logprob -0.58, no_speech_prob 0.25) and small.en (-0.37).
+       Measurements: speech-band share 0.187, <200 Hz 0.645, periodic 0.438, rms 0.01329, zcr 0.0478.
+   (b) VERDICT: HUMAN_REPLY, weak confidence. The refute condition does NOT hold: the render's line was "The kettle is
+       on the counter and the tea is ready", the transcript is not it, and the render region (0.0-5.4 s) carries NO
+       speech-band energy at all (share 0.000, low-band 1.000) - so those words cannot be the clip. Controls in the same
+       file (0.0-3.0 s, 0.0-7.5 s, 12.5-15.5 s) all return NO_SPEECH, so this is not a hallucination on the file's quiet
+       parts. The reply window is the only speech-band content in the file above the room (0.187 vs 0.025) at 2.9x the
+       room's rms.
+       CAVEAT, kept because it is true: the reviewer judged HUMAN_REPLY defensible but weak - "a non-person explanation
+       would require ASR hallucination caused by some other audible event (contamination/bleed); the controls exclude the
+       render and the quiet-file hallucination, not every possible contamination". UNKNOWN would be more conservative and
+       the item's refute condition did not require it. So this row is now the lane's first examined candidate reply - and
+       it is not proof of a listener; it is the best-evidenced row the lane has.
+   (c) PROVENANCE ADDED, by appending, never by editing. scripts/annotate_row.py writes an `annotation` row carrying
+       annotates_at, the verdict, the full evidence object, and the annotated row's own fields; nothing about what the row
+       counts as changes. Proven on a /tmp copy and then on the live log: rows 79 -> 79, reply_measured 1 -> 1,
+       annotations 0 -> 1, window.annotated_ats names the row. Refuse paths: unknown row rc 3, non-JSON or empty
+       evidence rc 4 - an annotation without evidence is the thing this item exists to prevent.
+   Also corrected here: the independent recount in tests had to learn every exclusion the report states (annotations,
+   playback_ignored, refused/drill rows, rehearsals) - it was measuring a slightly different lane and said so with a
+   KeyError the moment a real log carried the new classes.
+   Suites: system python3 406 passed; .venv 398 passed, 2 skipped.
+
+408. [ ] A REPLY NOBODY CAN ATTRIBUTE IS NOT A CORPUS ROW
+   WHY THIS IS NEXT, with the exact evidence. The regenerated day receipt still says, in its own words:
+       human_replies: attributed_to_a_known_playback 0 | classified_reply_rows 1 | rows_without_provenance 1
+       "ZERO human replies attributed - no row carries both a turn_id and a measured clock, so nothing can be tied to a
+        person or to a specific playback"
+   So even the row examined in item 407 cannot be used: it does not say WHICH playback it answered, and its clock is
+   unmeasured. The lane's product is a corpus of listener reactions; a reaction that cannot be tied to a turn cannot
+   enter it. This is the gap between "we measured something" and "we have data".
+   WHAT "DONE" MEANS.
+     (a) A drill run carries a turn_id through the whole path, and the row states the playback it answered plus the
+         clock basis, so the receipt's attributed count moves from 0 to 1 for that run.
+     (b) The receipt distinguishes, by name, a reply it can attribute from one it cannot, and refuses to count the latter
+         as corpus material - the number it currently reports for "classified_reply_rows" must not be readable as
+         corpus rows.
+     (c) Proven end to end on one run: a drill plays the prompt, a voice answers, the row lands with turn_id and a
+         measured clock, and the day receipt reports it as attributed - with the receipt path and the row quoted.
+   REFUTE CONDITION. If attribution cannot be established without a human present for a clock measurement, the item must
+   say exactly which field is unavailable and why, and the corpus rule becomes "attributed rows only" - never a silent
+   upgrade of an unattributed row into corpus material.

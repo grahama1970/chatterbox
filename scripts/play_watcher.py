@@ -658,12 +658,15 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # but a retracted row moves no count and no rate, and the retraction is reported so it cannot be silent.
     retraction_rows = [r for r in raw_rows if r.get("reply_classification") == "retraction"]
     retracted_ats = {str(r.get("retracts_at")) for r in retraction_rows if r.get("retracts_at")}
+    # Item 407: an annotation adds provenance to a row WITHOUT changing what it counts as. Excluded from rows so no
+    # rate moves, reported on its own so the evidence is visible beside the number it supports.
+    annotation_rows = [r for r in raw_rows if r.get("reply_classification") == "annotation"]
     # Item 398: a prompt record says which clip prompted a run. It is not a session and moves no rate.
     prompt_records = [r for r in raw_rows if r.get("reply_classification") == "drill_invoked"]
     rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")
             and r.get("reply_classification") not in ("drill_refused_rig", "drill_invoked", "playback_ignored")
             and not r.get("rehearsal")
-            and r.get("reply_classification") != "retraction"
+            and r.get("reply_classification") not in ("retraction", "annotation")
             and str(r.get("at")) not in retracted_ats]
     excluded = 0
     if since:
@@ -814,6 +817,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "ignored_sinks": sorted({r.get("playback_sink") for r in ignored_playbacks_rows if r.get("playback_sink")}),
                   "retracted_ats": sorted(retracted_ats),
                   "retraction_reasons": sorted({str(r.get("reason")) for r in retraction_rows if r.get("reason")}),
+                  "annotated_ats": sorted({str(r.get("annotates_at")) for r in annotation_rows if r.get("annotates_at")}),
                   "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
@@ -937,6 +941,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                                     "retracted_ats": sorted(retracted_ats),
+                                    "annotated_ats": sorted({str(r.get("annotates_at")) for r in annotation_rows if r.get("annotates_at")}),
                   "retraction_reasons": sorted({str(r.get("reason")) for r in retraction_rows if r.get("reason")}),
                   "largest_gap_s": round(biggest, 1),
                   "refused_attempts": len(refusal_traces),
@@ -1004,6 +1009,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "unmeasurable_no_words": classes.get("unmeasurable_no_words", 0),
             # Item 402: retracted rows are withheld from every count above, and the number withheld is reported.
             "retractions": len(retraction_rows),
+            "annotations": len(annotation_rows),
             "retractions_applied": len([a for a in retracted_ats if any(str(r.get("at")) == a for r in raw_rows)]),
         },
         "rates": {"capture_rate": capture_rate, "reply_rate": reply_rate},

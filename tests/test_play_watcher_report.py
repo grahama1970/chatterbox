@@ -40,7 +40,10 @@ def recount(rows: list[dict]) -> dict:
     retracted = {str(r.get("retracts_at")) for r in rows
                  if r.get("reply_classification") == "retraction" and r.get("retracts_at")}
     rows = [r for r in rows if not r.get("heartbeat") and not r.get("mechanism_started")
-            and r.get("reply_classification") != "retraction" and str(r.get("at")) not in retracted]
+            and r.get("reply_classification") not in ("retraction", "annotation", "playback_ignored",
+                                                      "drill_refused_rig", "drill_invoked")
+            and not r.get("rehearsal")
+            and str(r.get("at")) not in retracted]
     for r in rows:
         if r.get("reply_classification"):
             counts[r["reply_classification"]] += 1
