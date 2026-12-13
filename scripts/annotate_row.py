@@ -22,14 +22,22 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--log", type=pathlib.Path, default=LOG)
     ap.add_argument("--at", required=True, help="the annotated row's timestamp, exactly as logged")
-    ap.add_argument("--verdict", required=True, choices=["HUMAN_REPLY", "RENDER_OR_RIG", "UNKNOWN"])
+    ap.add_argument("--verdict", required=True, choices=["HUMAN_REPLY", "RENDER_OR_RIG", "UNKNOWN", "TEST_TRAFFIC"])
     ap.add_argument("--evidence", required=True, help="JSON object with the measurements behind the verdict")
     ap.add_argument("--reason", required=True)
     ap.add_argument("--turn-id", help="the turn this row answered (makes it attributable corpus material)")
+    ap.add_argument("--test-traffic", action="store_true",
+                    help="mark this session as operator/test traffic (item 411): counted, but not in the live numbers")
     ap.add_argument("--by", default="annotate_row.py")
     ap.add_argument("--execute", action="store_true")
     a = ap.parse_args(argv)
 
+    # Item 411 (review finding): the reader only recognises a retrospective mark when it carries a REASON, so a
+    # whitespace-only reason must be refused HERE - a writer that appends a mark the reader ignores is a fail-open.
+    if not a.reason or not a.reason.strip():
+        print("REFUSED: --reason is empty. A mark without a stated reason cannot distinguish operator test traffic "
+              "from the room, so it must not be written.", file=sys.stderr)
+        return 5
     if not a.log.exists():
         print(f"REFUSED: no log at {a.log}", file=sys.stderr)
         return 3
@@ -54,6 +62,7 @@ def main(argv: list[str]) -> int:
            "reply_classification": "annotation", "annotates_at": a.at,
            "verdict": a.verdict, "evidence": evidence, "reason": a.reason, "annotated_by": a.by,
            **({"turn_id": a.turn_id} if a.turn_id else {}),
+           **({"test_traffic": True} if a.test_traffic else {}),
            # what the annotated row said, so the annotation cannot be read apart from its subject
            "annotated_row": {k: target.get(k) for k in ("reply_classification", "gap_s", "capture") if target.get(k) is not None}}
     print(json.dumps(row, indent=2))

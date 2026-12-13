@@ -316,6 +316,9 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "rates_withheld": (None if sound["ok"] else
                            "withheld: this receipt is unsound, so no rate may be quoted from it"),
         "human_replies": report.get("human_replies"),
+        # Item 411: the live-only figures travel WITH the totals, so neither can be mistaken for the other.
+        "live_only": report.get("counts", {}).get("live_only"),
+        "test_traffic_sessions": report.get("counts", {}).get("test_traffic_sessions"),
         "refusal_codes": report.get("refusal_codes"),
         "soundness": sound,
         # The embedded raw report carried its own copy of the rates, so withholding the top-level key left the
@@ -376,6 +379,8 @@ def human_summary(receipt: dict) -> str:
     w = receipt["window"]
     c = receipt["counts"] or {}
     h = receipt["human_replies"] or {}
+    # Item 411: the live-only block, if this receipt carries one (older receipts do not, and then the totals stand).
+    lv = receipt.get("live_only") or c.get("live_only") or {}
     lines = [
         f"day readout  {receipt['written_at']}",
         f"  window : {w.get('span_human') or 'unknown'} ({w.get('first') or 'n/a'} -> {w.get('last') or 'n/a'}), "
@@ -390,6 +395,11 @@ def human_summary(receipt: dict) -> str:
         f"refused_by_rig {c.get('refused_attempts')} | "
         f"reply_measured {c.get('reply_measured')} | no_speech {c.get('no_audible_speech')} | "
         f"rig_audio {c.get('unmeasurable_rig_audio_joined')} | unclassified {c.get('unclassified')}",
+        (f"  live   : rows {lv.get('rows')} | reply {lv.get('reply_measured')} | no_speech "
+         f"{lv.get('no_audible_speech')} | no_words {lv.get('unmeasurable_no_words')} "
+         f"({c.get('test_traffic_sessions')} session(s) of operator test traffic excluded)"
+         if c.get("test_traffic_sessions") else
+         "  live   : identical to the totals - no session is marked as operator test traffic"),
         f"  replies: attributed {h.get('attributed_to_a_known_playback')} | classified {h.get('classified_reply_rows')}"
         f" | without provenance {h.get('rows_without_provenance')}",
         f"  sound  : {'OK' if receipt['soundness']['ok'] else 'UNSOUND - ' + '; '.join(receipt['soundness']['problems'])}",

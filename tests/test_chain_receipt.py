@@ -120,3 +120,61 @@ def test_the_command_exits_nonzero_on_a_contradiction(tmp_path):
                        capture_output=True, text=True)
     assert q.returncode == 4, (q.returncode, q.stdout, q.stderr)
     assert "DISAGREEMENT" in q.stderr
+
+
+# --- item 411: the lane's own numbers include the operator's testing ---------------------------------------------
+
+def _report(log):
+    import subprocess
+    q = subprocess.run([sys.executable, str(ROOT / "scripts" / "play_watcher.py"), "--report", "--log", str(log)],
+                       capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+    return json.loads(q.stdout)
+
+
+def test_a_marked_test_session_is_reported_apart_from_the_live_numbers(tmp_path):
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in [
+        _row(at="2026-12-13T09:00:00-05:00", reply_classification="no_audible_speech"),
+        _row(at="2026-12-13T09:05:00-05:00", reply_classification="no_audible_speech", test_traffic=True),
+        {"at": "2026-12-13T09:06:00-05:00", "reply_classification": "annotation", "annotates_at": "2026-12-13T09:00:00-05:00",
+         "test_traffic": True, "reason": "operator test: my rumble", "verdict": "TEST_TRAFFIC"},
+    ]))
+    c = _report(log)["counts"]
+    assert c["rows"] == 2                       # rows counts SESSIONS; the annotation is not one
+    assert c["no_audible_speech"] == 2
+    assert c["test_traffic_sessions"] == 2      # the marked row, and the row an annotation marks WITH a reason
+    # every session here is marked, so the live-only view is empty - and it says so rather than repeating the totals
+    assert c["live_only"]["no_audible_speech"] == 0
+    assert c["live_only"]["rows"] == 0
+
+
+def test_an_annotation_without_a_reason_does_not_mark_a_session(tmp_path):
+    """Refute condition: evidence, not inference. A bare mark with no reason cannot remove a session from the live
+    numbers, because a guess that hides a real listener's silence is worse than a number that includes a test."""
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in [
+        _row(at="2026-12-13T09:00:00-05:00", reply_classification="no_audible_speech"),
+        {"at": "2026-12-13T09:06:00-05:00", "reply_classification": "annotation",
+         "annotates_at": "2026-12-13T09:00:00-05:00", "test_traffic": True, "verdict": "TEST_TRAFFIC"},
+    ]))
+    c = _report(log)["counts"]
+    assert c["test_traffic_sessions"] == 0, c
+    assert c["live_only"]["no_audible_speech"] == 1
+
+
+def test_a_mark_with_an_empty_reason_is_refused_at_the_writer(tmp_path):
+    """Item 411 review finding: the report only recognises a retrospective mark that carries a reason, so the WRITER
+    must refuse an empty one - a writer that appends a mark the reader ignores is a fail-open."""
+    import subprocess
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps(_row(at="2026-12-13T10:52:00-05:00", reply_classification="no_audible_speech")) + "\n")
+    before = log.read_text()
+    for bad_reason in ("", "   "):
+        q = subprocess.run([sys.executable, str(ROOT / "scripts" / "annotate_row.py"), "--log", str(log),
+                            "--at", "2026-12-13T10:52:00-05:00", "--verdict", "TEST_TRAFFIC", "--test-traffic",
+                            "--evidence", '{"x": 1}', "--reason", bad_reason, "--execute"],
+                           capture_output=True, text=True)
+        assert q.returncode == 5, (bad_reason, q.returncode, q.stderr)
+        assert "REFUSED" in q.stderr
+        assert log.read_text() == before, "a refused mark must not be appended"

@@ -469,6 +469,9 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                   "beat_interval_s": HEARTBEAT_S,
                   "playback_sink": watched_sink,
                   **({"rehearsal": True} if os.environ.get("CHATTERBOX_REHEARSAL") else {}),
+                  # Item 411: a session the operator caused (a test playback, a drill, a rig probe) is not the room's
+                  # behaviour. Marked at creation so the receipt can report live-only numbers beside the totals.
+                  **({"test_traffic": True} if os.environ.get("CHATTERBOX_TEST_TRAFFIC") else {}),
                   "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
                   **cap.clock_facts(),
                   "reaction_present": result["reaction_present"],
@@ -661,6 +664,14 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # Item 407: an annotation adds provenance to a row WITHOUT changing what it counts as. Excluded from rows so no
     # rate moves, reported on its own so the evidence is visible beside the number it supports.
     annotation_rows = [r for r in raw_rows if r.get("reply_classification") == "annotation"]
+    # Item 411: a session is test traffic when the watcher marked it at capture time, or when an annotation marks it
+    # afterwards WITH a reason. Evidence, never inference: an unmarked session stays in the live count.
+    marked_test_ats = {str(r.get("annotates_at")) for r in annotation_rows
+                       if r.get("test_traffic") and r.get("annotates_at") and r.get("reason")}
+    test_rows = [r for r in raw_rows if r.get("test_traffic") and r.get("reply_classification") not in
+                 ("annotation", "retraction") or (str(r.get("at")) in marked_test_ats
+                                                  and r.get("reply_classification") not in ("annotation", "retraction"))]
+    test_ats = {str(r.get("at")) for r in test_rows}
     # Item 398: a prompt record says which clip prompted a run. It is not a session and moves no rate.
     prompt_records = [r for r in raw_rows if r.get("reply_classification") == "drill_invoked"]
     rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")
@@ -1037,6 +1048,17 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             # Item 402: retracted rows are withheld from every count above, and the number withheld is reported.
             "retractions": len(retraction_rows),
             "annotations": len(annotation_rows),
+            # Item 411: how much of the above was the operator's bench rather than the room.
+            "test_traffic_sessions": len(test_rows),
+            "live_only": {
+                "rows": len([r for r in rows if str(r.get("at")) not in test_ats]),
+                "reply_measured": len([r for r in rows if r.get("reply_classification") == "reply_measured"
+                                       and str(r.get("at")) not in test_ats]),
+                "no_audible_speech": len([r for r in rows if r.get("reply_classification") == "no_audible_speech"
+                                          and str(r.get("at")) not in test_ats]),
+                "unmeasurable_no_words": len([r for r in rows if r.get("reply_classification") == "unmeasurable_no_words"
+                                              and str(r.get("at")) not in test_ats]),
+            },
             "retractions_applied": len([a for a in retracted_ats if any(str(r.get("at")) == a for r in raw_rows)]),
         },
         "rates": {"capture_rate": capture_rate, "reply_rate": reply_rate},

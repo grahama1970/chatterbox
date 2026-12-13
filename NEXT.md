@@ -15358,7 +15358,7 @@ t
    production three times today.
    Suites: system python3 420 passed; .venv 412 passed, 2 skipped.
 
-411. [ ] THE LANE'S OWN NUMBERS INCLUDE MY TESTING
+411. [x] THE LANE'S OWN NUMBERS INCLUDE MY TESTING
    WHY THIS IS NEXT, with the evidence. The live log now holds rows produced by my own experiments today - espeak clips
    played to the Jabra, a 70 Hz rumble through the Anker, a mixed prompt-plus-tail clip, several deliberate rig faults -
    and they are correctly classified (no_audible_speech, unmeasurable_no_words, playback_ignored), so nothing is lying.
@@ -15374,3 +15374,39 @@ t
          correctly-classified row.
    REFUTE CONDITION. If a session cannot be attributed to test traffic with evidence, it must stay in the live count: a
    guess that hides a real listener's silence is worse than a number that includes a test.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-411b-receipt.json, verdict
+   captured). The FIRST review said FAIL on one fail-closed gap that was real: annotate_row.py declared --reason
+   required, but argparse accepts an empty string, so an empty-reason mark was APPENDED and then ignored by the report -
+   a writer that writes what the reader refuses. Fixed: refusal now happens before the append (rc 5, log unchanged),
+   for both '' and '   ', with a focused test asserting rc 5, REFUSED on stderr, and a byte-identical log.
+   (a) A session can be marked as operator test traffic at capture time (CHATTERBOX_TEST_TRAFFIC=1 on the watcher) or
+       afterwards with `annotate_row.py --test-traffic --reason ...` - append-only, never an edit.
+   (b) The receipt reports both figures side by side: totals, test_traffic_sessions, and live_only (rows, reply_measured,
+       no_audible_speech, unmeasurable_no_words), and the day readout prints them as two lines so neither can be taken
+       for the other.
+   (c) PROVEN on the live log with evidence, one mark at a time: 7 sessions marked, each annotation naming what I played
+       (espeak prompt to the Jabra; 70 Hz rumble through the Anker; prompt-plus-tail clip; a repeat after the interpreter
+       fix; three item-409 drill proof runs with their capture paths). Measured: totals rows 124 / reply 1 / no_speech 37
+       / no_words 3 vs live_only rows 117 / reply 1 / no_speech 33 / no_words 0 - i.e. ALL THREE word-check downgrades
+       in this log were mine, and the room has produced none. Day readout prints "counts: rows ..." and "live : rows
+       ... (7 session(s) of operator test traffic excluded)", sound OK. No row was deleted or retracted to achieve this.
+   REFUTE CONDITION HONOURED: the sessions at 10:50:35, 10:50:48 and 10:51:35 are NOT marked, because I cannot evidence
+       what played then - they stay in the live numbers, and the ledger says so rather than tidying them away.
+   Suites: system python3 423 passed; .venv 415 passed, 2 skipped.
+
+412. [ ] THE CORPUS RULE HAS NEVER BEEN APPLIED TO A REAL, ATTRIBUTED REPLY
+   WHY THIS IS NEXT, with the evidence. Items 408-411 built the corpus rule (turn + playback position, unattributed rows
+   refused, test traffic separated) and proved it on synthetic rows and scratch logs. The live log now reports
+   live_only rows 117 / reply 1 / no_speech 33 / no_words 0 - one real-ish reply row, no turn, refused, and zero
+   attributed rows. So the rule has never actually admitted anything: no live row has ever passed it end to end.
+   WHAT "DONE" MEANS.
+     (a) One real drill run with --turn-id, where the reply is produced by an actual voice (mine or the owner's) rather
+         than appended, lands a row that the receipt counts as attributed and corpus_eligible, with the receipt path and
+         the row quoted.
+     (b) The same run is excluded from the live-only corpus if and only if its own mark says operator test traffic - so a
+         REAL reply made by a person during an operator run must decide which side it belongs to, explicitly.
+     (c) The chain receipt for that row shows every link as measured live (capture, detector, word check, attribution),
+         not replayed - the first time this lane can say that about a reply.
+   REFUTE CONDITION. If no human voice can be obtained, the item records NOT RUN with the dependency named (a person must
+   speak ~20s after the clip), and the lane keeps reporting zero attributed replies - the rule stays unexercised rather
+   than demonstrated on a fixture and called done.
