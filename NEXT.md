@@ -15862,7 +15862,7 @@ t
         -> none, and an unusable value is announced ("the only values with a meaning are 'first' ... and 'all'").
    Suites: system python3 449 passed; .venv 441 passed, 2 skipped; tests/test_play_watcher_report.py 41 passed.
 
-424. [ ] RE-MEASURE THE DAY: DID THE EPOCH AND BOUND FIXES CLEAR THE RESIDUAL, AND WHAT IS LEFT
+424. [x] RE-MEASURE THE DAY: DID THE EPOCH AND BOUND FIXES CLEAR THE RESIDUAL, AND WHAT IS LEFT
    WHY THIS IS NEXT. Item 420 found a residual: post-fix rows still claimed 0.261-0.280 s spans for a 2.6 s prompt. Items
    421 (epoch = recording request) and 422/423 (attribution and bound) changed exactly the machinery that produced those
    numbers, and nothing has re-measured the day since. Without that, the last day-scale statement in this file is known to
@@ -15877,3 +15877,40 @@ t
          dependency that would change it (item 417, one human voice).
    REFUTE CONDITION. If the post-fix window is too small to say anything, the item says so with the row count rather than
    presenting a small sample as a trend.
+   DONE 2026-12-13. Measurement only, no code change - and it needed a correction of my own first reading, recorded below.
+   (a) Boundary named: 2026-12-13T17:24:00Z, the watcher restart that put item 421's epoch fix live. 36 rows in the window.
+       measurability(): could_measure 14 (reply_measured 0, silent room 14) | could_not_measure 1 | unknown 0.
+       Statement: "14 session(s) could have measured a reply, 1 could not have measured one whatever anyone said".
+   (b) THE RESIDUAL IS GONE, and the check had to be corrected to see it. My first check compared span to the WHOLE
+       capture and reported 12 of 15 rows as residual - which was wrong: a capture is the prompt PLUS the 10 s reply
+       window, so a healthy 2.6 s prompt legitimately records ~12.6 s of audio. Checked properly (span against
+       capture - reply window), the 15 post-fix sessions give:
+         9 x ~0.35 s (0.323-0.378), 3 x 2.613/2.614/2.616, 2 x 5.113/5.165, 1 x 20.139
+       and 4 mismatches, every one explained: the three 5 s/20 s rows are the item-423 bound-override runs where the span
+       IS the session duration by design (ended_by session_bound), and the fourth is the run I killed mid-capture (8.70 s
+       capture against a 2.6 s prompt). ZERO unexplained rows. The prompt sessions report 2.613-2.616 s for a 2.6 s
+       prompt, which is what item 421 set out to achieve; the 0.35 s spans are not mis-measured prompts, they are short
+       sounds whose captures agree with their spans.
+   (c) THE LANE'S CURRENT HONEST POSITION:
+       - human replies measured: STILL ZERO. No row in this window is a reply_measured row.
+       - of 15 post-fix sessions only 3 were the actual 2.6 s prompt; 9 were ~0.35 s sounds on the watched sink.
+       - the single dependency that would change the headline is item 417 [HUMAN]: one person speaking one line.
+   WHAT THIS REVEALS (the next item): a 0.35 s blip on the watched sink opens a session, is classified no_audible_speech,
+       and lands in the "could have measured a reply" bucket - so twelve of the fourteen "opportunities" in this window
+       were sounds nobody was asked to answer. Reading that bucket as "the room was silent" is the same misattribution
+       item 418 removed one level up, surviving inside the bucket.
+
+425. [ ] NOT EVERY SOUND IS A PROMPT, AND THE BUCKET STILL COUNTS EVERY SOUND AS ONE
+   WHY THIS IS NEXT, straight out of item 424: in the post-fix window, 9 of 15 sessions were ~0.35 s sounds, yet the
+   measurability split put 14 sessions in "could have measured a reply". A person was never asked to reply to a 0.35 s
+   blip; calling it an opportunity inflates the only number this lane uses to say it is ready.
+   WHAT "DONE" MEANS.
+     (a) A prompt-length criterion derived from what a row records (its own playback span against a named prompt
+         duration), not from a constant chosen to make the numbers look right.
+     (b) A session below that criterion is classified as not-a-prompt (named), and the measurability split stops counting
+         it as "could have measured a reply" - the count and its label change together.
+     (c) Proven on the real log: the nine ~0.35 s rows and the three 2.6 s prompt rows land in different buckets, with
+         the counts quoted before and after.
+   REFUTE CONDITION. If a short playback can legitimately be a prompt someone answers (for example a one-word prompt),
+   the item must state that case and how it is recognised, instead of assuming all short playbacks are noise - and must
+   not simply lower the bar until the bucket looks full.
