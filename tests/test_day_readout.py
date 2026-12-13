@@ -145,13 +145,24 @@ def test_scoping_to_the_beat_era_makes_a_receipt_sound(tmp_path):
         beat("2026-12-12T18:00:00+00:00"), row("2026-12-12T18:00:30+00:00"),
         beat("2026-12-12T18:01:00+00:00"), row("2026-12-12T18:02:00+00:00"),
     ])
-    whole = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "a"), "--json"])
-    assert whole == 2, "a whole-log receipt must be marked unsound while pre-beat time is in the window"
+    # Item 382: with no --since the receipt scopes ITSELF to the liveness evidence, so it is sound without a
+    # shell-built boundary - and it states the pre-boundary time it excluded rather than dropping it.
+    auto = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "a"), "--json"])
+    assert auto == 0, "auto-scoped to the liveness evidence the log is sound"
+    auto_receipt = json.loads(sorted((tmp_path / "a").glob("readout-*.json"))[0].read_text())
+    assert auto_receipt["since_source"] == "auto:first_heartbeat_row", auto_receipt["since_source"]
+    # earliest row 17:20 -> boundary 18:00 is 40 min = 2400 s of excluded pre-beat time
+    assert auto_receipt["liveness"]["pre_boundary_excluded_s"] == 2400.0, auto_receipt["liveness"]
+    # An EXPLICIT scope that reaches back into pre-beat time is still unsound: the guard survives auto mode.
+    early = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "c"), "--json",
+                     "--since", "2026-12-12T17:20:00+00:00"])
+    assert early == 2, "an explicit scope covering pre-beat time must still be unsound"
     scoped = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "b"), "--json",
                       "--since", "2026-12-12T18:00:00+00:00"])
     assert scoped == 0, "scoped to the beat era the same log is sound"
     receipt = json.loads(sorted((tmp_path / "b").glob("readout-*.json"))[0].read_text())
     assert "--since" in receipt["command"]
+    assert receipt["since_source"] == "explicit"
     assert receipt["soundness"]["ok"] is True
     assert float(receipt["window"].get("unattributed_s") or 0) == 0.0
 
@@ -254,3 +265,53 @@ def test_a_deleted_receipt_does_not_leave_a_dangling_pointer(tmp_path):
     assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
     pointer = json.loads((out / "latest.json").read_text())
     assert pointer["receipt"] != gone and (out / pointer["receipt"]).exists(), pointer
+
+
+def test_no_since_scopes_the_window_from_the_log_itself(tmp_path):
+    """Item 382: the receipt derives its own window from the liveness evidence, so the day job stops building the
+    boundary in shell - and it says which evidence it used."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:44:00-05:00"),                                   # pre-boundary session row
+        row("2026-12-12T18:45:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T19:45:00-05:00"),
+        row("2026-12-12T19:46:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    rc = dr.main(["--log", str(log), "--out-dir", str(out), "--json"])
+    rec = json.loads((out / "latest.json").read_text())
+    receipt = json.loads((out / rec["receipt"]).read_text())
+    assert rc == 0, receipt.get("soundness")
+    assert receipt["since"] == "2026-12-12T18:45:00-05:00", receipt["since"]
+    assert receipt["since_source"] == "auto:first_heartbeat_row", receipt["since_source"]
+    assert receipt["liveness"]["boundary_source"] == "first_heartbeat_row"
+
+
+def test_restarts_are_counted_from_the_markers(tmp_path):
+    log = write_log(tmp_path / "w.jsonl", [
+        {"at": "2026-12-12T18:00:00-05:00", "mechanism_started": True},
+        row("2026-12-12T18:00:30-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:01:00-05:00"),
+        {"at": "2026-12-12T18:30:00-05:00", "mechanism_started": True},
+        row("2026-12-12T18:30:30-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:31:00-05:00"),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert receipt["liveness"]["mechanism_starts"] == 2, receipt["liveness"]
+    assert receipt["liveness"]["restarts"] == 1, receipt["liveness"]
+
+
+def test_auto_scoping_states_the_time_it_excluded(tmp_path):
+    """The refute condition: scoping must not hide pre-mechanism time - a real outage there would vanish."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T17:00:00-05:00"),                                   # 1 h before the first beat
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+        row("2026-12-12T18:31:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert receipt["liveness"]["pre_boundary_excluded_s"] == 3600.0, receipt["liveness"]
+    assert "OUTSIDE this window" in receipt["pre_boundary_note"], receipt["pre_boundary_note"]

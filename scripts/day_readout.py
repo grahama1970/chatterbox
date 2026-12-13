@@ -44,6 +44,42 @@ def unit_state() -> dict:
     return out
 
 
+def liveness_evidence(log: pathlib.Path) -> dict:
+    """Item 382: the log states when liveness recording began (item 380's marker) and how often it restarted.
+
+    The window is derived HERE, so a caller no longer builds --since in shell from the first beat: one definition,
+    used by the receipt, instead of two that can disagree.
+    """
+    rows = []
+    for line in log.read_text().splitlines():
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    markers = [r.get("at") for r in rows if r.get("mechanism_started") and r.get("at")]
+    beats = [r.get("at") for r in rows if r.get("heartbeat") and r.get("at")]
+    candidates = sorted([(t, "mechanism_start_marker") for t in markers] + [(t, "first_heartbeat_row") for t in beats])
+    boundary_at, boundary_source = (candidates[0] if candidates else (None, "no_liveness_evidence"))
+    # Rows that predate the boundary: time the receipt must NOT silently drop (the reason --since exists at all).
+    earliest_row = min((r.get("at") for r in rows if r.get("at")), default=None)
+    # The refute condition for auto-scoping: time before the boundary is EXCLUDED from the window but must not
+    # vanish - dropping it silently would hide a real pre-mechanism outage, which is the whole reason --since exists.
+    excluded_s = 0.0
+    if boundary_at and earliest_row:
+        try:
+            excluded_s = max(0.0, (datetime.datetime.fromisoformat(boundary_at)
+                                   - datetime.datetime.fromisoformat(earliest_row)).total_seconds())
+        except ValueError:
+            excluded_s = 0.0
+    return {"mechanism_starts": len(markers),
+            "restarts": max(0, len(markers) - 1),
+            "boundary_at": boundary_at,
+            "boundary_source": boundary_source,
+            "earliest_row_at": earliest_row,
+            "pre_boundary_excluded_s": round(excluded_s, 1)}
+
+
 def run_report(log: pathlib.Path, since: str | None = None) -> tuple[dict, str]:
     """Return (report_json, exact_command). The command string is what the receipt cites."""
     argv = [sys.executable, str(REPORT), "--report", "--log", str(log)]
@@ -121,6 +157,14 @@ def window_class(span_s: float, known: bool = True) -> str:
 
 
 def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
+    # Item 382: "auto" (and no --since at all) scopes the window from the log's own liveness evidence, so the day
+    # job stops building the boundary in shell. An explicit timestamp still wins.
+    live = liveness_evidence(log)
+    if since in (None, "auto"):
+        since = live["boundary_at"]
+        scope_source = f"auto:{live['boundary_source']}"
+    else:
+        scope_source = "explicit"
     report, command = run_report(log, since)
     sound = soundness(report)
     window = report.get("window") or {}
@@ -131,12 +175,19 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "command": command,
         "log": str(log),
         "since": since,
+        "since_source": scope_source,
+        "liveness": live,
         # The live unit is NOT the process that wrote the log (F4): say which one this is.
         "unit": unit_state(),
         "unit_describes": "live unit state at write time, not the producer of this log",
         "window_class": window_class(span, known=window.get("known") is not False),
         "window": window,
         "counts": report.get("counts"),
+        "pre_boundary_note": (f"{live['pre_boundary_excluded_s']} s before {live['boundary_at']} "
+                              f"(from the earliest log row {live['earliest_row_at']}) is OUTSIDE this window: "
+                              f"liveness was not recorded there, so it is excluded rather than counted as "
+                              f"observation or as downtime")
+        if live.get("pre_boundary_excluded_s") else "no log time precedes the liveness boundary",
         # Refuse branch, made true in the FILE and not only on stdout: an unsound receipt carries no rates, so
         # nothing can be quoted out of it (independent review, item 376 F6). The counts and the problems remain,
         # because they are what a reader needs to see WHY it is unsound.

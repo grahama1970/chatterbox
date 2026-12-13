@@ -14315,7 +14315,7 @@ t
    the unknown-window receipt (which has no span). Now read with .get() - the pointer exists for unsound receipts
    too, which is exactly when it matters. Lane suite: 351 passed.
 
-382. [ ] A RESTART MUST NOT RESET WHAT THE WATCHER KNOWS
+382. [x] A RESTART MUST NOT RESET WHAT THE WATCHER KNOWS
    WHY THIS IS NEXT. The watcher is restarted by hand and by the unit (three times today). Two things currently
    live only in the process: last_heartbeat (harmless, the next beat re-establishes it) and - more importantly -
    the report's sense of "this session began at" is derived from log rows, so a restart is visible only as a
@@ -14331,6 +14331,37 @@ t
          window starts at the earliest liveness evidence and whose restart count matches the marker rows.
    REFUTE CONDITION. If auto-scoping to the earliest evidence hides a real pre-beat outage (the reason --since
    exists), the receipt must still report the excluded pre-boundary time as unattributable rather than dropping it.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-382-receipt.json, verdict captured).
+   (a) The receipt now derives its own window: liveness_evidence() reads the log and returns mechanism_starts,
+       restarts, boundary_at, boundary_source, earliest_row_at and pre_boundary_excluded_s. Omitting --since (or
+       passing "auto") scopes to boundary_at and records since_source "auto:<source>"; an explicit timestamp still
+       wins and records "explicit". The day job no longer builds a boundary in shell.
+   (b) Restarts are COUNTED from the marker rows that item 380 writes (mechanism_starts - 1), so "the unit stayed
+       up" is a number in the receipt rather than an inference from gaps. Live log: mechanism_starts 1, restarts 0.
+   (c) Proven on the live log with no --since: since 2026-12-12T18:45:26-05:00, source auto:first_heartbeat_row,
+       window_class hours, span 2.5h, soundness OK - the first receipt that is sound WITHOUT a hand-built scope.
+   Refute condition held: 5106.0 s between the earliest log row (17:20:20) and the boundary is reported as
+   pre_boundary_excluded_s and spelled out in pre_boundary_note as OUTSIDE the window, not dropped. An explicit
+   --since reaching back into pre-beat time is still unsound (exit 2) - auto mode did not remove the guard, and a
+   test pins that. One test I wrote asserted 1200 s for a 40-minute exclusion; the arithmetic said 2400 s and the
+   test was wrong, not the code. Lane suite: 354 passed.
+
+383. [ ] THE TWO REPORTS MUST AGREE ABOUT THE SAME LOG
+   WHY THIS IS NEXT. There are now two readers of one log: play_watcher.py --report (gaps, bands, boundary) and
+   day_readout.py (the dated receipt, which embeds that report). They derive liveness independently - the report
+   computes it from rows, day_readout.py recomputes it in liveness_evidence() - so both can be right in isolation
+   and disagree in public. Nothing compares them.
+   WHAT "DONE" MEANS.
+     (a) The receipt's own liveness block and the embedded report's window block are COMPARED: if the report says
+         boundary_source X at time T and the receipt's liveness says Y at time T2, the receipt is unsound and names
+         the disagreement.
+     (b) The comparison is one-sided in the safe direction: it can only DEMOTE a receipt to unsound, never promote
+         one.
+     (c) Proven by a fixture where the two disagree (e.g. a marker the report sees and the receipt's scan skips):
+         the receipt exits 2 and quotes both values. With the live log it must not fire spuriously.
+   REFUTE CONDITION. If the comparison can ever call a receipt sound that the report alone would call unsound (or
+   vice versa) by choosing which side to trust, it must compare BOTH directions and report a disagreement, not pick
+   a winner - a receipt that hides which reader it believed is worse than two numbers.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
