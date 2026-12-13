@@ -12995,6 +12995,33 @@ t
    unit's start time, reported together: capture_attempts, replies_measured, reply_rate_of_attempts, restart count,
    and any playback the log shows was never attempted. Zero playbacks is reported as "not exercised", never as 0 %.
    If the restart count is non-zero, the cause is read from play-watcher.log before any number is quoted.
+   DAY READOUT 2026-12-13T22:34:19Z, from the receipt file (not terminal memory):
+     receipt          /mnt/storage12tb/skills/chatterbox-speak/outputs/readouts/readout-20261213T223419498920Z.json
+                      pointer: .../outputs/readouts/latest.json (item 381)
+     soundness        OK (no rate withheld)
+     window_class     hours
+     window.span_human 22.8h   (2026-12-12T18:45:26-05:00 -> 2026-12-13T17:31:28-05:00) - NOTE: 22.8 h, just under the
+                      24 h this item asked for; the window is derived from the log's own boundary, not chosen here.
+     counts.playbacks_observed 336      counts.reply_measured 4 (0 usable)
+     counts: rows 241 | refused_by_rig 0 | no_speech 107 | rig_audio 55 | unclassified 0
+     liveness.mechanism_starts 16   liveness.restarts 15   liveness.pre_boundary_excluded_s 5106.0
+     unit.readable   True        producer.state UNDETERMINED
+     unit (systemctl, this turn): ActiveState=active, NRestarts=0, ActiveEnterTimestamp Sun 2026-12-13 12:32:37 EST
+       The 15 liveness.restarts are the watcher's own mechanism-start markers, NOT systemd restarts: every one of them
+       was MY manual `systemctl restart` while landing items 413-437 this session, and a manual restart does not
+       increment NRestarts. So the unit did not self-restart or crash-loop in this window.
+     measurability.could_measure 72   .could_not_measure 121   .not_a_prompt 50   .prompt_criterion_s 1.301
+     measurability.statement (verbatim): "72 session(s) could have measured a reply, 121 could not have measured one
+       whatever anyone said, 50 were not the prompt at all (shorter than half of the 2.60s prompt, or ended by the
+       bound), 0 carried a class this split does not know"
+     human_replies (verbatim): "ZERO usable replies - no reply_measured row is both attributed (turn + playback position)
+       AND free of a test-traffic mark or an UNKNOWN annotation; refused rows stay in the log as audit figures"
+       attributable_to_a_known_playback 0 | classified_reply_rows 4 | rows_without_provenance 2 | usable_replies 0
+       presence_signal: confirmed 0, denied 0, voided_by_correction 1
+   THE HEADLINE ANSWER: this lane has still never measured a usable human reaction. reply_measured counts 4 rows that
+   carry the class, and all 4 are excluded (2 annotated unknown/render, 1 voided confirmation, 0 confirmations). Day
+   exercised = yes; unit stayed up = yes (its 15 restarts were mine); receipt sound = yes. Item 359's one human voice
+   remains the open dependency, and item 435 holds the one command that supplies it.
    REFUTE CONDITION. Failures in the unit (restart loop, or the process alive but not subscribed) or playbacks that
    produced no attempt mean automatic supply is not achievable here, and item 341's mechanism 2 stays dropped with
    MEASUREMENT OPENED 2026-12-12 16:54:08 EST, AND THE CLOCK IS THE ONLY THING MISSING.
