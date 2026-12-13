@@ -15628,3 +15628,33 @@ t
      (c) The day readout's live-only numbers move: reply_measured and attributed both increment, with the turn named.
    REFUTE CONDITION. If a PASS run produces a reply whose words cannot be read back, the item records that plainly and
    does NOT count it as a measured reply - an unreadable reply is a transcription failure, not a human reply.
+   STATE 2026-12-13: everything except the human line is DONE, and the item is BLOCKED ON ONE PERSON, not on code.
+   The instrument is ready and proven by real runs, not fixtures:
+     - items 415 and 416 are closed with reviewer PASS (/tmp/chatterbox-415d-receipt.json, landed d05ddd0). A run with no
+       flags now makes exactly ONE sound (scripts/assets/prompt.wav) and lands a measurable session:
+       no_audible_speech, playbacks_in_session 1, playback_end_s 2.571, row 2026-12-13T12:10:44-05:00, with a chain
+       receipt that AGREES and names corpus eligibility.
+   WHAT I TRIED AND MUST NOT DO AGAIN: to exercise the PASS branch I played a recording into the microphone during a run.
+   It produced unmeasurable_rig_audio_joined (playbacks_in_session 2, playback_end_s 8.111) - correctly, because a played
+   clip IS a playback inside the session, so the session can never be a measured reply. The row is marked TEST_TRAFFIC
+   with that reason. A recording cannot stand in for a person, and trying again would be thrash, not progress.
+   THE ONE ACTION NEEDED (a person, ~20 s, no flags):
+         bash scripts/listen_once.sh
+       It prints a line to say out loud. Speak it. It ends in RESULT: PASS with the words it heard, or UNMEASURED.
+   Until that happens the lane's honest headline number stays ZERO human replies, and this item stays open.
+
+418. [ ] THE DAY READOUT CANNOT TELL A RIG FAILURE FROM A SILENT ROOM
+   WHY THIS IS NEXT, and it is work that needs no person. Today's runs produced two very different sessions that the day
+   readout reports identically as "no reply": no_audible_speech (the room really was silent - a person's chance to speak)
+   and unmeasurable_rig_audio_joined / unmeasurable_invalid_span (a session that could never have measured anything, no
+   matter who spoke). While those are lumped together, a rig fault reads as human silence - which is precisely the
+   confusion that has kept this lane from knowing whether it has ever measured anything.
+   WHAT "DONE" MEANS.
+     (a) The day readout reports, separately and by name, sessions that COULD have measured a reply and did not, versus
+         sessions that could not have measured one at all, with the reason for each unmeasurable session.
+     (b) The headline line a human reads first states which of those two the day actually contained, so "no reply today"
+         cannot silently mean "the instrument was broken today".
+     (c) Proven against the real log: the 12:09/12:10 runs (measurable, silent) and the 12:14 self-test (merged) land in
+         different buckets, and the counts reconcile with the report's totals.
+   REFUTE CONDITION. If the split cannot be derived from what the rows actually record, the item records which field is
+   missing instead of inferring a bucket - a guessed bucket would be worse than the ambiguity it replaces.
