@@ -14762,7 +14762,7 @@ t
    head, which showed 0 for a failing run - the precedence check was re-run without the pipe and gave 6.
    Lane suite: 382 passed.
 
-395. [ ] A REFUSED RUN MUST LEAVE A TRACE
+395. [x] A REFUSED RUN MUST LEAVE A TRACE
    WHY THIS IS NEXT, with the evidence. Item 393 makes the drill refuse before asking a human to speak when the input is
    dead, and item 394 makes a stale pre-flight explicit. Neither writes anything to the watcher log. So a refused run
    is invisible to every reader: tomorrow's receipt cannot tell "the operator tried and the rig refused" from "nobody
@@ -14776,3 +14776,32 @@ t
          unchanged, and the readout shows refused_attempts 1 with the verdict named.
    REFUTE CONDITION. If a refusal row can change any rate or denominator, it must be excluded by construction the way
    heartbeats and mechanism markers are - a trace that shifts the numbers it is meant to explain is worse than silence.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-395-receipt.json, verdict captured).
+   (a) A refused pre-flight appends a trace row: reply_classification drill_refused_rig, attempt null,
+       playbacks_in_session null, preflight_verdict RIG_FAILURE, capture_peak, capture_inspected, capture_age_s,
+       dead_input_bound, bar and the reason. A STALE or ROOM_LIVE pre-flight appends nothing.
+   (b) report() excludes those rows from sessions and every rate and counts them separately; proven on a /tmp copy of
+       the live log: rows 28 -> 28, playbacks 47 -> 47, reply_measured 1 -> 1, while refused_attempts 0 -> 1 in both
+       counts and the window.
+   (c) Proven end-to-end: the pre-flight printed "trace: appended a drill_refused_rig row", and the appended row read
+       back with attempt None / playbacks_in_session None / capture_peak 0.0 / dead_input_bound 1e-05.
+   Refute condition held: the exclusion is by construction (the row's reply_classification is filtered where heartbeat
+   and marker rows are), so the trace cannot move the numbers it exists to explain.
+   One collision of my own, caught by running it: I named the list `refused`, which report() already rebinds to the
+   detector-refusal count, so len() raised TypeError on every report. Renamed to refusal_traces.
+   Lane suite: 383 passed.
+
+396. [ ] THE DAY READOUT MUST SHOW A REFUSED DAY AS A REFUSED DAY
+   WHY THIS IS NEXT. Item 395 makes a refusal visible in the log's counts (refused_attempts), but the day receipt's
+   human summary and soundness never mention it: a day whose every attempt was refused by the rig currently reads the
+   same as a day nobody tried. Tomorrow's ledger is written from that summary, so the distinction has to exist there,
+   not only in a field a careful reader might open.
+   WHAT "DONE" MEANS.
+     (a) The receipt's counts block carries refused_attempts, and the human summary prints it beside the playbacks.
+     (b) When playbacks_observed is 0 and refused_attempts > 0, the receipt says the attempts were refused by the rig
+         (naming the refusal code and the measured level), rather than "not exercised".
+     (c) Proven twice on /tmp logs: a log with one refusal row and no playbacks produces a receipt whose summary says
+         the run was refused with the code and the peak; a log with neither says not exercised.
+   REFUTE CONDITION. If naming refusals in the summary would make an UNSOUND receipt look sound (or vice versa), the
+   refusal wording must travel inside the same soundness verdict the receipt already computes - a refusable day is not
+   a measured day, and the two statements must not be able to contradict each other.

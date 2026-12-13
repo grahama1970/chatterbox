@@ -118,16 +118,43 @@ def preflight(log: pathlib.Path, bar: float = rc.ABS_FLOOR_RMS) -> dict:
     return out
 
 
+REFUSAL_CLASS = "drill_refused_rig"
+
+
+def write_refusal(log: pathlib.Path, out: dict) -> dict | None:
+    """Item 395: a refused run must leave a trace, or tomorrow's receipt cannot tell "the rig refused" from "nobody
+    ran the drill". attempt is null so the row can never be mistaken for a capture, and the report excludes it from
+    every rate (a trace that shifts the numbers it explains is worse than silence)."""
+    if out.get("verdict") != "RIG_FAILURE":
+        return None
+    row = {"schema": "chatterbox.play_watch.v1", "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+           "attempt": None, "playbacks_in_session": None,
+           "reply_classification": REFUSAL_CLASS, "refusal_code": "input_dead_or_muted",
+           "preflight_verdict": out["verdict"], "capture_peak": out.get("capture_peak"),
+           "capture_inspected": out.get("capture"), "capture_age_s": out.get("age_s"),
+           "dead_input_bound": rc.DEAD_INPUT_FLOOR_RMS, "bar": out.get("bar"),
+           "reason": out.get("why")}
+    with log.open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return row
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--log", required=True, type=pathlib.Path)
     ap.add_argument("--bar", type=float, default=rc.ABS_FLOOR_RMS,
                     help="the bar a reply must clear (default: the absolute floor this rig decides on)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-trace", action="store_true",
+                    help="do not append the refusal row (item 395) - for probes that must not write the log")
     args = ap.parse_args(argv)
     if not args.log.exists():
         raise SystemExit(f"no log at {args.log}")
     out = preflight(args.log, args.bar)
+    if not args.no_trace and out["verdict"] == "RIG_FAILURE":
+        row = write_refusal(args.log, out)
+        if row:
+            print(f"  trace: appended a {REFUSAL_CLASS} row to {args.log}", file=sys.stderr)
     if args.json:
         print(json.dumps(out, indent=2))
     else:

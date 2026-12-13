@@ -527,3 +527,44 @@ def test_a_stale_capture_is_not_called_live(tmp_path):
     dead = tmp_path / "dead.wav"; wav(dead, 0)
     rc3, out3 = run(dead, old, "old_dead")
     assert rc3 == 6 and "not hearing the room" in out3, (rc3, out3)
+
+
+def test_a_refused_run_leaves_a_trace_that_never_moves_a_rate(tmp_path):
+    """Item 395: a refused pre-flight must be visible to tomorrow's receipt (rig refused, not nobody ran the drill) and
+    must not touch rows/playbacks/replies - a trace that shifts the numbers it explains is worse than silence."""
+    import json, subprocess, wave
+    pre = Path(__file__).resolve().parents[1] / "scripts" / "drill_preflight.py"
+    watcher = Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"
+
+    dead = tmp_path / "dead.wav"
+    with wave.open(str(dead), "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b"\x00\x00" * (16000 * 3))
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"at": "2026-12-12T18:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0},
+        {"at": "2026-12-12T18:05:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+         "reply_classification": "no_audible_speech"},
+        {"at": "2026-12-13T04:58:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+         "reply_classification": "no_audible_speech", "capture": str(dead)},
+    ]))
+
+    def counts():
+        q = subprocess.run([sys.executable, str(watcher), "--report", "--log", str(log)],
+                           capture_output=True, text=True)
+        d = json.loads(q.stdout)
+        return (d["counts"]["rows"], d["counts"]["playbacks_observed"], d["counts"]["reply_measured"],
+                d["counts"]["refused_attempts"], d["window"]["refused_attempts"])
+
+    before = counts()
+    assert before[3] == 0 and before[4] == 0, before
+    r = subprocess.run([sys.executable, str(pre), "--log", str(log)], capture_output=True, text=True)
+    assert r.returncode == 6, r.stdout
+    after = counts()
+    assert after[:3] == before[:3], (before, after)          # sessions, playbacks and replies unchanged
+    assert after[3] == 1 and after[4] == 1, after              # the trace is counted on its own
+
+    row = json.loads(log.read_text().splitlines()[-1])
+    assert row["reply_classification"] == "drill_refused_rig"
+    assert row["attempt"] is None and row["playbacks_in_session"] is None   # never a capture
+    assert row["preflight_verdict"] == "RIG_FAILURE" and row["capture_peak"] == 0.0
+    assert row["dead_input_bound"] == 1e-05
