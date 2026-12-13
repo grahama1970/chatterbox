@@ -14598,7 +14598,7 @@ t
    operands above: not reproducible" instead of printing a number as if checkable. Both branches pinned by test.
    Lane suite: 372 passed.
 
-390. [ ] THE DETECTOR MUST SAY WHY A THRESHOLD WAS THAT HIGH
+390. [x] THE DETECTOR MUST SAY WHY A THRESHOLD WAS THAT HIGH
    WHY THIS IS NEXT. Item 389 made the bar reproducible, and on the real capture the bar was ABS_FLOOR (0.003)
    rather than the relative rule (floor 0.00049 x 4 = 0.00196): the absolute floor decided it, not the room. That is
    invisible in the message - a reader sees a threshold and cannot tell whether the noise floor or the absolute
@@ -14612,3 +14612,36 @@ t
    REFUTE CONDITION. If naming the winner cannot be done without also naming the multiplier the caller actually
    passed (which differs per call site), the message must print the multiplier that was USED, not the default - a
    bar attributed to the wrong term is worse than an unattributed one.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-390-receipt.json, verdict captured).
+   (a) The bar names the term that decided it, with the losing candidate printed:
+       real capture -> "ABSOLUTE FLOOR decides it (0.003); the noise floor x 4 would have been 0.00195, i.e. the room
+       sits 0.00105 under the absolute minimum".
+   (b) The distance under the absolute minimum is stated, which is the operator's signal that a quiet room would
+       report nothing here.
+   (c) Both terms proven on real runs, not only in the formatter: the real capture names the ABSOLUTE FLOOR; a
+       loud-room fixture (render amp 6000 then continuous room noise amp 1500) makes `detect()` name
+       "NOISE FLOOR x 4 decides it (0.08240); that is above the absolute floor 0.003".
+   Also fixed while here: the "nothing voiced after the render's own decay" branch used to omit any bar at all. Both
+   refusal branches now share one _bar_text() builder, so a bar cannot exist in one and be missing in the other.
+   Refute condition held: _bar_text prints the multiplier it was given (a mult of 5 yields "x 5" and never "x 4"),
+   and mismatched operands still print "DOES NOT MATCH".
+   One self-inflicted defect found and fixed in the same turn: I named a local `abs`, shadowing the builtin, and
+   every call raised TypeError until renamed - caught by running the real capture rather than trusting the edit.
+   Lane suite: 375 passed.
+
+391. [ ] A QUIET ROOM MUST NOT LOOK LIKE A DEAD ROOM
+   WHY THIS IS NEXT. Item 390 made the refusal confess that on this rig the ABSOLUTE FLOOR decides the bar, with the
+   room sitting 0.00105 under it. That means every capture from this room is judged against 0.003 regardless of how
+   quiet it actually is, and a genuinely quiet room can only ever produce "no speech" - the same verdict a dead
+   microphone produces. Nothing distinguishes "nobody spoke" from "the mic is not hearing the room".
+   WHAT "DONE" MEANS.
+     (a) A refusal distinguishes an unresponsive input from a quiet one: a capture whose own noise floor is at or
+         near digital silence (and therefore cannot have heard anything) is reported as a rig problem, not as
+         "no speech".
+     (b) The threshold's own floor is compared against that digital-silence bound, so the message says which of the
+         two situations the capture is in.
+     (c) Proven by running the detector on (i) a capture of pure digital silence and (ii) the real room capture:
+         (i) reports the rig/dead-input situation, (ii) reports a quiet room judged against the stated bar.
+   REFUTE CONDITION. If a very quiet but real room can trip the "dead input" verdict, the bound must be set from a
+   measured silent capture on THIS rig and stated in the message, not guessed - a false "dead mic" that sends an
+   operator chasing hardware is worse than a missed quiet-room hint.

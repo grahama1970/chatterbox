@@ -185,6 +185,28 @@ def reply_below_gate(out: dict) -> bool:
     return (out.get("reply") or {}).get("peak", 0.0) < TRANSCRIPT_MIN_PEAK
 
 
+def _bar_text(threshold: float | None, floor: float | None, floor_mult: float | None) -> str:
+    """Item 389/390: the bar that judged, and WHICH term set it.
+
+    On the real capture the absolute floor decides it (0.003) while the room's own floor x 4 only reaches 0.00195 -
+    invisible from the threshold alone, and exactly what an operator needs when a quiet room reports nothing.
+    """
+    if threshold is None or floor is None or floor_mult is None:
+        return "threshold not stated: this verdict is NOT reproducible from the message"
+    rel = floor * floor_mult
+    abs_floor = ABS_FLOOR_RMS          # never name a local `abs`: it shadows the builtin
+    if abs_floor >= rel - 1e-12:
+        winner = (f"ABSOLUTE FLOOR decides it ({abs_floor:g}); the noise floor x {floor_mult:g} would have been "
+                  f"{rel:.5f}, i.e. the room sits {abs_floor - rel:.5f} under the absolute minimum")
+    else:
+        winner = (f"NOISE FLOOR x {floor_mult:g} decides it ({rel:.5f}); that is above the absolute floor "
+                  f"{abs_floor:g}")
+    return (f"threshold {threshold:.5f} = max(floor {floor:.5f} x {floor_mult:g}, ABS_FLOOR {abs_floor:g}); "
+            f"{winner}"
+            + ("" if abs(threshold - max(rel, abs_floor)) < 1e-9
+               else " - DOES NOT MATCH the operands above: not reproducible"))
+
+
 def _refusal_reason(decay_rejections: list[dict], capture_peak: float,
                     max_gap_s: float, playback_end_s: float,
                     threshold: float | None = None, floor: float | None = None,
@@ -200,12 +222,7 @@ def _refusal_reason(decay_rejections: list[dict], capture_peak: float,
                   if first.get("at_noise_floor") else "")
     # Item 389: state the bar and how it was derived, so the verdict is reproducible from the file plus this text
     # instead of having to re-derive the threshold. max(floor * mult, ABS_FLOOR) is printed with every operand.
-    if threshold is None or floor is None or floor_mult is None:
-        bar = "threshold not stated: this verdict is NOT reproducible from the message"
-    else:
-        bar = (f"threshold {threshold:.5f} = max(floor {floor:.5f} x {floor_mult:g}, ABS_FLOOR {ABS_FLOOR_RMS:g})"
-               + ("" if abs(threshold - max(floor * floor_mult, ABS_FLOOR_RMS)) < 1e-9
-                  else " - DOES NOT MATCH the operands above: not reproducible"))
+    bar = _bar_text(threshold, floor, floor_mult)
     return (f"candidate rejected ({len(decay_rejections)} candidate(s); first at {first['at_s']:.2f}s; "
             f"CAPTURE peak {capture_peak:.4f}; candidate WINDOW peak {first['window_peak']:.5f} vs residue "
             f"{first['residue']:.5f}{floor_note}; {bar}) - no turn followed within {max_gap_s:.2f}s of playback "
@@ -342,7 +359,8 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                 "refusal_code": "no_voiced_run",
                 "reason": f"no speech of at least {min_reply_s:.2f}s starting within "
                           f"{max_gap_s:.2f}s after playback end {playback_end_s:.2f}s "
-                          f"(nothing voiced after the render's own decay)",
+                          f"(nothing voiced after the render's own decay; "
+                          f"{_bar_text(threshold, floor, floor_mult)})",
                 "capture": str(capture), "playback_end_s": playback_end_s,
                 "threshold": round(threshold, 5), "noise_floor": round(floor, 5),
                 **({"render_alignment": cancelled} if cancelled else {})}

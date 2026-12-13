@@ -342,3 +342,32 @@ def test_the_stated_threshold_is_reproducible_from_the_capture():
     assert abs(floor - out["noise_floor"]) < 1e-4, (floor, out["noise_floor"])
     assert abs(max(floor * 4, rc.ABS_FLOOR_RMS) - out["threshold"]) < 1e-4, (floor, out["threshold"])
     assert "threshold" in out["reason"] and "floor" in out["reason"], out["reason"]
+
+
+def test_the_bar_names_which_term_decided_it():
+    """Item 390: a threshold alone hides whether the room or the absolute minimum set it. On the real capture the
+    absolute floor decides (0.003) while floor x 4 only reaches 0.00195."""
+    absolute = rc._bar_text(0.003, 0.00049, 4)
+    assert "ABSOLUTE FLOOR decides it" in absolute, absolute
+    assert "0.00195" in absolute or "0.00196" in absolute, absolute       # the losing candidate is printed
+    assert "under the absolute minimum" in absolute, absolute
+    relative = rc._bar_text(0.0824, 0.0206, 4)
+    assert "NOISE FLOOR x 4 decides it" in relative, relative
+    assert "above the absolute floor" in relative, relative
+
+
+def test_both_refusal_branches_state_the_bar(tmp_path):
+    """A quiet-window refusal and a nothing-voiced refusal must both carry the bar; the second one used to omit it."""
+    render = _wav(tmp_path / "render.wav", _speechlike(SR * 2, amp=6000))
+    capture = _wav(tmp_path / "cap.wav", _speechlike(SR * 2, amp=6000) + _speechlike(SR * 6, amp=1500))
+    out = rc.detect(capture, 2.0, 4.0, 0.30, 4.0, render)
+    assert out["reaction_present"] is False
+    assert "threshold" in out["reason"] and "decides it" in out["reason"], out["reason"]
+    assert "NOISE FLOOR x 4 decides it" in out["reason"], out["reason"]
+
+
+def test_the_bar_uses_the_multiplier_actually_passed():
+    """The refute condition: attribute the bar to the term that was USED, not the default multiplier."""
+    five = rc._bar_text(0.05, 0.01, 5)
+    assert "x 5" in five, five
+    assert "x 4" not in five, five
