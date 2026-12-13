@@ -26,9 +26,11 @@ def presence_path(log_path: pathlib.Path) -> pathlib.Path:
     return pathlib.Path(env) if env else log_path.parent / "presence.jsonl"
 
 
-def row_exists(log_path: pathlib.Path, at: str) -> bool:
+def _rows(log_path: pathlib.Path) -> list[dict]:
+    """Every parseable row that carries a classification (a half-written trailing line is skipped, never guessed at)."""
+    out: list[dict] = []
     if not log_path.exists():
-        return False
+        return out
     for line in log_path.read_text().splitlines():
         line = line.strip()
         if not line:
@@ -37,15 +39,59 @@ def row_exists(log_path: pathlib.Path, at: str) -> bool:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if str(row.get("at")) == at and row.get("reply_classification"):
-            return True
-    return False
+        if isinstance(row, dict) and row.get("reply_classification"):
+            out.append(row)
+    return out
+
+
+def row_exists(log_path: pathlib.Path, at: str) -> bool:
+    return any(str(r.get("at")) == at for r in _rows(log_path))
+
+
+def nearby_rows(log_path: pathlib.Path, at: str, within_minutes: float = 15.0) -> list[dict]:
+    """The rows closest to a timestamp the caller got wrong, so a typo is not mistaken for a missing reply.
+
+    Item 434(b): the refusal must show what DOES exist near the timestamp. Nearest first, the ones that could be a
+    reply candidate named by their classification and turn, so the operator can copy the right value.
+    """
+    import datetime as _dt
+    try:
+        want = _dt.datetime.fromisoformat(at)
+    except ValueError:
+        return []
+    if want.tzinfo is None:
+        want = want.astimezone()
+    scored: list[tuple[float, dict]] = []
+    for r in _rows(log_path):
+        try:
+            got = _dt.datetime.fromisoformat(str(r.get("at")))
+        except ValueError:
+            continue
+        if got.tzinfo is None:
+            got = got.astimezone()
+        delta = abs((got - want).total_seconds())
+        if delta <= within_minutes * 60:
+            scored.append((delta, r))
+    scored.sort(key=lambda x: x[0])
+    return [r for _, r in scored]
 
 
 def record(log_path: pathlib.Path, at: str, spoke: bool, by: str, reason: str | None) -> dict:
     """Append one presence decision. Refuses a timestamp that names no row, so a confirmation cannot float free."""
     if not row_exists(log_path, at):
-        raise SystemExit(f"refused: no row at {at} in {log_path} - a presence record must name the row it confirms")
+        near = nearby_rows(log_path, at)
+        msg = [f"refused: no row at {at} in {log_path} - a presence record must name the row it confirms"]
+        if near:
+            msg.append(f"rows that DO exist near that timestamp ({len(near)} within 15 min, nearest first):")
+            for r in near[:6]:
+                msg.append(f"  {r.get('at')}  {r.get('reply_classification')}"
+                           f"  turn {r.get('turn_id') or '-'}"
+                           f"  playbacks_in_session {r.get('playbacks_in_session')}")
+            msg.append("copy one of those timestamps exactly, or run --show to list every presence record")
+        else:
+            msg.append("nothing in the log is within 15 minutes of that timestamp, so this is not a near-miss: "
+                       "either the run never wrote a row, or the timestamp is from a different machine's clock")
+        raise SystemExit("\n".join(msg))
     rec = {
         "presence_signal": "operator_confirmation",
         "at": at,
@@ -66,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--spoke", required=True, choices=["yes", "no"], help="did you speak during that reply window?")
     ap.add_argument("--by", default=os.environ.get("USER", "operator"))
     ap.add_argument("--reason", default=None)
-    ap.add_argument("--log", default=str(DEFAULT_LOG), type=pathlib.Path)
+    ap.add_argument("--log", default=os.environ.get("CHATTERBOX_LOG") or str(DEFAULT_LOG), type=pathlib.Path,
+                    help="the watch log the row lives in (defaults to $CHATTERBOX_LOG, else the live log)")
     ap.add_argument("--show", action="store_true", help="print the presence file's records and exit")
     args = ap.parse_args(argv)
 

@@ -16267,7 +16267,7 @@ t
        nothing is broken - it does not declare the lane broken or ask for a re-run.
    Suites: system python3 478 passed; .venv 470 passed, 2 skipped.
 
-434. [ ] ONE HUMAN RUN IS NOW THE ONLY REMAINING INPUT - SO RECORD IT WHEN IT HAPPENS, WITHOUT A CODE CHANGE
+434. [x] ONE HUMAN RUN IS NOW THE ONLY REMAINING INPUT - SO RECORD IT WHEN IT HAPPENS, WITHOUT A CODE CHANGE
    STATE: 433 shipped the command (`bash scripts/reply_try.sh`, no flags). 432 shipped the acceptance rule (a reply is
    usable only with the operator's own confirmation). 431 measured that no audio feature can separate a bleed from a soft
    voice, so the confirmation is the presence signal. The lane's usable count on real evidence is 0 and has never been
@@ -16284,3 +16284,50 @@ t
          reply, yes or no, and if no, what is it waiting for.
    REFUTE CONDITION. If (a) needs any hand-editing of the live log, or (b)'s "nearby rows" help is wrong or empty when the
        timestamp is genuinely wrong, say so and record it rather than shipping a helpful-looking message that misleads.
+   DONE 2026-12-13. Reviews: first openai/gpt-5.6-luna FAIL (two findings), then PASS
+   (/tmp/chatterbox-434b-receipt.json, verdict captured).
+   (a) PROVEN on a scratch copy of the live log, no hand-editing and no live write:
+         before: "NO - ... Waiting for: 1 measured reply row(s) awaiting your confirmation
+                  (e.g. `python3 scripts/confirm_reply.py --at 2026-12-13T13:10:32-05:00 --spoke yes`)"
+         ran exactly that command -> rc 0, presence written beside the scratch log
+         after, no other step: "YES - 1 usable human reply row(s) on record."
+         live log unchanged: still "NO - no usable human reply has ever been recorded."
+   (b) A wrong timestamp lists the rows that DO exist within 15 minutes, nearest first, with classification, turn and
+       playbacks_in_session, and writes NOTHING ("a refused confirmation must write nothing" is tested). A timestamp
+       nowhere near anything says "nothing in the log is within 15 minutes of that timestamp, so this is not a near-miss:
+       either the run never wrote a row, or the timestamp is from a different machine's clock" - no empty help section.
+   (c) scripts/reply_status.sh prints EXACTLY ONE LINE, no instrument talk (the reviewer rejected a second line carrying
+       could-measure counts): NO with the one thing it waits for, or "YES - N usable human reply row(s) on record."
+   A DEFECT FOUND WHILE PROVING (a), disclosed in full: confirm_reply.py defaulted to the LIVE log and ignored
+       CHATTERBOX_LOG, so a confirmation aimed at the scratch copy landed in the LIVE presence file and falsely blessed
+       the live 13:10:32 row (a row proven recorded in an empty room; it stayed non-usable only because it carries a
+       RENDER_OR_RIG annotation). It is now defaulted from $CHATTERBOX_LOG, with a test that the record lands beside the
+       log it belongs to.
+   EVIDENCE CORRECTION, DONE THE LANE'S WAY AFTER THE REVIEW REJECTED MY FIRST ATTEMPT: I had deleted that stray record;
+       the reviewer correctly held that this lane's evidence is immutable revisions. The original bytes were RESTORED
+       exactly as written and a correction APPENDED after them
+       ({"presence_signal":"correction","voids_at":"2026-12-13T13:10:32-05:00","void":true,...}). play_watcher now honours
+       voids (voided_ats), reports presence_signal.voided_by_correction, and the live read-back is usable 0, records 2,
+       confirmed 0, voided 1. A test asserts the confirmation counts until corrected, stops counting after, and that the
+       original line is still present - nothing deleted.
+   Suites: system python3 485 passed; .venv 477 passed, 2 skipped; tests/test_confirm_reply.py + tests/test_reply_status.py
+       11 passed.
+
+435. BLOCKED ON A HUMAN - the lane's remaining work is one person speaking, not another instrument
+   WHY THIS IS NOT A CHECKBOX ITEM: 433 shipped the command, 432 shipped the acceptance rule, 434 shipped the bookkeeping.
+   What is left is a person saying one line into the mic and confirming it. There is no code change that can stand in for
+   that, and adding more instruments to avoid it is the failure this queue keeps recording.
+   THE ONE RUN, exactly:
+         bash scripts/reply_try.sh
+       (no flags; it states its own proof rules first, refuses a busy window, then plays the prompt and asks you to speak
+       one line about 20 s in; it asks whether you actually spoke, and writes a receipt either way)
+       Any time you want the bare answer instead: bash scripts/reply_status.sh
+   WHAT WOULD THEN COUNT, unchanged from 433: a row classified reply_measured, ended_by counted_stream_end (not the 120 s
+       bound), playbacks_in_session == 1, and YOUR confirmation against that row. Until all four hold the answer stays
+       "no usable human reply", which is what it says today.
+   WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
+       `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
+       that is a result too, and 418/419/421/422 exist to make it a legible one.
+   REFUTE CONDITION. If three human attempts in a row measure nothing while the operator did speak during the window, the
+       mic path itself is the defect: capture `python3 scripts/hear_check.py --seconds 6 --label speaking` (verdict
+       HEARS_VOICE / RUMBLE_ONLY / DEAF) before any further change.

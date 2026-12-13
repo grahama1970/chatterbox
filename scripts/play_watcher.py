@@ -1235,10 +1235,15 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                 presence_rows.append(json.loads(line))
             except json.JSONDecodeError:
                 continue      # a half-written trailing line is not a confirmation
+    # Item 434 (review finding): a wrong or mistaken confirmation is VOIDED by an appended correction, never deleted -
+    # this lane's evidence is immutable revisions, so the original stays visible and a later row retires it.
+    voided_ats = {str(r.get("voids_at")) for r in presence_rows if r.get("void") and r.get("voids_at")}
     confirmed_ats = {str(r.get("at")) for r in presence_rows
-                     if str(r.get("spoke") or "").lower() in ("yes", "true") and r.get("at")}
+                     if str(r.get("spoke") or "").lower() in ("yes", "true") and r.get("at")
+                     and str(r.get("at")) not in voided_ats}
     denied_ats = {str(r.get("at")) for r in presence_rows
-                  if str(r.get("spoke") or "").lower() in ("no", "false") and r.get("at")}
+                  if str(r.get("spoke") or "").lower() in ("no", "false") and r.get("at")
+                  and str(r.get("at")) not in voided_ats}
 
     def _usable(r: dict) -> bool:
         at = str(r.get("at"))
@@ -1269,6 +1274,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "records": len(presence_rows),
             "confirmed": len(confirmed_ats),
             "denied": len(denied_ats),
+            "voided_by_correction": len(voided_ats),
             "why": ("no audio feature separates a bleed from a soft human voice on this mic; acceptance needs a signal "
                     "the audio cannot supply"),
         },
