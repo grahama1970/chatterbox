@@ -498,3 +498,69 @@ def test_a_rig_failure_and_a_silent_room_land_in_different_buckets(tmp_path):
     assert "the prompt merged with another playback (playbacks_in_session > 1)" in m["could_not_reasons"]
     assert "the recorded playback span was too short to measure (the recorder started after the stream)" in m["could_not_reasons"]
     assert "could have measured a reply" in m["statement"]
+
+
+def test_a_blip_is_not_a_prompt_opportunity(tmp_path):
+    """Item 425: of 15 post-fix sessions, 9 were ~0.35 s sounds, yet the split counted 14 as "could have measured a
+    reply". Nobody was asked to answer a 0.35 s blip. The criterion is anchored to the prompt clip the lane actually
+    plays (scripts/assets/prompt.wav, 2.60 s): anything under half of it cannot be that prompt."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import day_readout
+
+    prompt_s = day_readout.prompt_seconds()
+    assert prompt_s and 2.5 < prompt_s < 2.7, prompt_s
+
+    log = tmp_path / "log.jsonl"
+    rows = [
+        {"at": "2026-12-13T12:33:18-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 0.348, "ended_by": "counted_stream_end"},
+        {"at": "2026-12-13T12:36:14-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 0.354, "ended_by": "counted_stream_end"},
+        {"at": "2026-12-13T12:28:50-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 2.613, "ended_by": "counted_stream_end"},
+        {"at": "2026-12-13T12:32:16-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 20.139, "ended_by": "session_bound"},
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    m = day_readout.measurability(log)
+    assert m["could_measure"] == 1, m          # only the 2.613 s prompt session
+    assert m["not_a_prompt"] == 3, m           # two blips + the bound-ended session
+    assert m["prompt_criterion_s"] and 1.2 < m["prompt_criterion_s"] < 1.4
+    whys = [r["why"] for r in m["not_a_prompt_rows"]]
+    assert any("shorter than half" in w for w in whys)
+    assert any("ended by the bound" in w for w in whys)
+    assert "were not the prompt at all" in m["statement"]
+
+
+def test_a_missing_prompt_clip_does_not_crash_and_says_what_it_could_not_judge(tmp_path, monkeypatch):
+    """Review finding on item 425: with the clip missing, prompt_s was None and the statement formatted it with :.2f,
+    raising TypeError on any bound-ended row - the missing-asset path crashed instead of being honest. It must also keep
+    its counts and its words in agreement."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import day_readout
+
+    monkeypatch.setattr(day_readout, "PROMPT_CLIP", tmp_path / "absent.wav")
+    assert day_readout.prompt_seconds() is None
+
+    log = tmp_path / "log.jsonl"
+    rows = [
+        {"at": "2026-12-13T12:32:16-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 20.1, "ended_by": "session_bound"},
+        {"at": "2026-12-13T12:33:18-05:00", "reply_classification": "no_audible_speech",
+         "playback_end_s": 0.348, "ended_by": "counted_stream_end"},
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    m = day_readout.measurability(log)          # must not raise
+    assert m["prompt_s"] is None
+    assert m["prompt_criterion_s"] is None
+    # the bound row is still excluded (structural: no playback span), the short sound is not judged by length
+    assert m["not_a_prompt"] == 1, m
+    assert m["could_measure"] == 1, m
+    # counts and words agree
+    assert m["could_measure"] + m["could_not_measure"] + m["not_a_prompt"] + len(m["unknown"]) == len(rows)
+    assert "could not be read" in m["statement"]
+    assert "NO playback was judged by length" in m["statement"]

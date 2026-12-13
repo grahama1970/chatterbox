@@ -15900,7 +15900,7 @@ t
        were sounds nobody was asked to answer. Reading that bucket as "the room was silent" is the same misattribution
        item 418 removed one level up, surviving inside the bucket.
 
-425. [ ] NOT EVERY SOUND IS A PROMPT, AND THE BUCKET STILL COUNTS EVERY SOUND AS ONE
+425. [x] NOT EVERY SOUND IS A PROMPT, AND THE BUCKET STILL COUNTS EVERY SOUND AS ONE
    WHY THIS IS NEXT, straight out of item 424: in the post-fix window, 9 of 15 sessions were ~0.35 s sounds, yet the
    measurability split put 14 sessions in "could have measured a reply". A person was never asked to reply to a 0.35 s
    blip; calling it an opportunity inflates the only number this lane uses to say it is ready.
@@ -15914,3 +15914,45 @@ t
    REFUTE CONDITION. If a short playback can legitimately be a prompt someone answers (for example a one-word prompt),
    the item must state that case and how it is recognised, instead of assuming all short playbacks are noise - and must
    not simply lower the bar until the bucket looks full.
+   DONE 2026-12-13. Reviews: first openai/gpt-5.6-luna FAIL (two findings), then PASS on re-review
+   (/tmp/chatterbox-425b-receipt.json, verdict captured).
+   (a) The criterion is anchored to an ARTIFACT, not fitted to the numbers: `prompt_seconds()` reads the clip the lane
+       actually plays (scripts/assets/prompt.wav = 2.6015 s) and the criterion is half of it (1.301 s). A playback shorter
+       than that cannot be the prompt.
+   (b) New bucket `not_a_prompt`, named per row, for two distinct reasons: "shorter than half the 2.60s prompt clip, so it
+       cannot be that prompt", and "the session ended by the bound, so no playback span was observed". Those sessions stop
+       counting as "could have measured a reply" - count and label moved together.
+   (c) Proven on the live log, window from 2026-12-13T17:24:00Z (item 421's restart):
+         BEFORE: could_measure 14 (0 reply, 14 silent).
+         AFTER : could_measure 3 (0 reply, 3 silent), not_a_prompt 11, could_not_measure 1, unknown 0.
+       The 3 surviving opportunities are the real 2.6 s prompt sessions (spans 2.613 / 2.614 / 2.616); the nine ~0.35 s
+       blips and the two bound-ended sessions are named with their reasons.
+       HONEST NOTE ON DRIFT: the reviewer read the same window later and got 3 / 13 / 2 / 0, because the live watcher kept
+       writing rows between the two reads. Both reads are real; the numbers above are the author's read, and they are not
+       a stable measurement of a log that is still being appended to.
+   REFUTE CONDITION DOCUMENTED, not argued away: a legitimate one-word prompt WOULD be excluded by this criterion. That is
+       acceptable only because this lane has exactly ONE fixed prompt artifact (2.6015 s), so the criterion is valid for
+       this lane and is explicitly NOT a general "any prompt" detector.
+   TWO DEFECTS THE FIRST REVIEW FOUND IN THIS CHANGE, both fixed:
+     1. With the prompt clip missing, prompt_s is None and the statement formatted it with :.2f -> TypeError on any
+        bound-ended row. The statement now has two shapes and never formats a missing duration.
+     2. Worse, the first fix's words disagreed with its own counts (not_a_prompt 1 while saying nothing was judged). A
+        bound row is now excluded STRUCTURALLY (no playback span exists), and the no-clip statement says exactly that,
+        so counts and words agree - asserted by test.
+   Suites: system python3 451 passed; .venv 443 passed, 2 skipped; tests/test_day_readout.py 29 passed.
+
+426. [ ] THE PUBLISHED DAY RECEIPT STILL DESCRIBES THE OLD BUCKETS
+   WHY THIS IS NEXT. Items 418-425 changed what the readout can say (three-way split, prompt criterion, instrument vs
+   silence). The scheduled job chatterbox-347-day-readout reads latest.json and quotes its headline, so until a fresh
+   receipt is written on current code, the lane's own published status describes a readout that no longer exists - and
+   this lane has already been misled once by quoting a stale number.
+   WHAT "DONE" MEANS.
+     (a) A fresh receipt written by current scripts/day_readout.py over the current log, with its path and timestamp
+         quoted, including the "measurable:" headline with all four buckets.
+     (b) The receipt's buckets reconciled against a direct measurability() call in the same turn, so the published
+         headline and the underlying numbers are shown to agree.
+     (c) The scheduled job's prompt checked against what the receipt now prints, so it quotes fields that exist rather
+         than fields that were renamed.
+   REFUTE CONDITION. If the scheduled job's prompt cites a field that no longer exists, the item records the exact field
+   and the replacement rather than editing the live job silently - a cron prompt that cites a stale field is the same
+   class of defect as a stale number.

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import wave
 import os
 import pathlib
 import subprocess
@@ -165,8 +166,26 @@ def run_report(log: pathlib.Path, since: str | None = None) -> tuple[dict, str]:
 # kept this lane from knowing whether it has ever measured anything.
 _COULD_MEASURE = {"reply_measured", "no_audible_speech", "unmeasurable_no_words"}
 _COULD_NOT_MEASURE = {"unmeasurable_rig_audio_joined", "unmeasurable_invalid_span"}
+PROMPT_MIN_S = 0.0   # item 425: half the prompt clip's duration; 0.0 means the criterion could not be derived
 _NOT_A_SESSION = {"heartbeat", "mechanism_started", "annotation", "retraction", "drill_invoked", "drill_refused_rig",
                   "playback_ignored"}
+
+
+PROMPT_CLIP = pathlib.Path(__file__).resolve().parent / "assets" / "prompt.wav"
+
+
+def prompt_seconds() -> float | None:
+    """The length of the prompt the lane actually plays (item 425).
+
+    The criterion below is anchored to this artifact rather than to a number chosen to make the buckets look right: the
+    lane has exactly one prompt clip, so its duration is a fact about the instrument. If the clip is missing the caller
+    must not invent a duration - it reports that the criterion could not be derived.
+    """
+    try:
+        with wave.open(str(PROMPT_CLIP), "rb") as w:
+            return w.getnframes() / w.getframerate()
+    except Exception:
+        return None
 
 
 def measurability(log: pathlib.Path, since: str | None = None) -> dict:
@@ -194,13 +213,28 @@ def measurability(log: pathlib.Path, since: str | None = None) -> dict:
         at = str(r.get("at") or "")
         return at >= since
 
-    could, could_not, unknown = [], [], []
+    prompt_s = prompt_seconds()
+    # half the prompt: a playback shorter than that cannot be the prompt, whatever else it is
+    global PROMPT_MIN_S
+    PROMPT_MIN_S = round(prompt_s / 2.0, 3) if prompt_s else 0.0
+    could, could_not, unknown, short = [], [], [], []
     reasons: dict[str, int] = {}
     for r in rows:
         cls = r.get("reply_classification")
         if not cls or cls in _NOT_A_SESSION or not in_window(r):
             continue
         if cls in _COULD_MEASURE:
+            # Item 425: a session is only an OPPORTUNITY if the sound that opened it could have been the prompt. A 0.35 s
+            # blip on the watched sink is not something a person was asked to answer, and counting it as "could have
+            # measured a reply" inflated the one number this lane uses to say it is ready.
+            if r.get("ended_by") == "session_bound":
+                short.append({"at": r.get("at"), "why": "the session ended by the bound, so no playback span was observed"})
+                continue
+            span = r.get("playback_end_s")
+            if prompt_s is not None and span is not None and float(span) < PROMPT_MIN_S:
+                short.append({"at": r.get("at"), "span_s": round(float(span), 3),
+                              "why": f"shorter than half the {prompt_s:.2f}s prompt clip, so it cannot be that prompt"})
+                continue
             could.append(r.get("at"))
         elif cls in _COULD_NOT_MEASURE:
             could_not.append(r.get("at"))
@@ -220,6 +254,10 @@ def measurability(log: pathlib.Path, since: str | None = None) -> dict:
         "derived": True,
         "derived_from": ["reply_classification", "reason", "playbacks_in_session", "at"],
         "could_measure": len(could),
+        "prompt_s": round(prompt_s, 3) if prompt_s else None,
+        "prompt_criterion_s": PROMPT_MIN_S if prompt_s else None,
+        "not_a_prompt": len(short),
+        "not_a_prompt_rows": short[-8:],
         "could_measure_kinds": {
             "reply_measured": sum(1 for a in could if any(r.get("at") == a and r.get("reply_classification")
                                                            == "reply_measured" for r in rows)),
@@ -231,10 +269,22 @@ def measurability(log: pathlib.Path, since: str | None = None) -> dict:
         "could_not_at": could_not[-5:],
         "unknown": unknown,
         "unreadable_lines": unreadable,
+        # Review finding on item 425: with the prompt clip missing, prompt_s is None and formatting it with :.2f raised
+        # TypeError on any bound-ended row - so the missing-asset path crashed instead of being honest. The statement is
+        # now built in two shapes, and the no-criterion case SAYS that nothing was excluded, because silently counting
+        # every short blip as an opportunity is the defect this item removed.
         "statement": (
-            "no session at all in this window" if not (could or could_not or unknown) else
-            f"{len(could)} session(s) could have measured a reply, {len(could_not)} could not have measured one "
-            f"whatever anyone said, {len(unknown)} carried a class this split does not know"),
+            "no session at all in this window" if not (could or could_not or unknown or short) else
+            (f"{len(could)} session(s) could have measured a reply, {len(could_not)} could not have measured one "
+             f"whatever anyone said, {len(short)} were not the prompt at all (shorter than half of the "
+             f"{prompt_s:.2f}s prompt, or ended by the bound), {len(unknown)} carried a class this split does not know"
+             if prompt_s is not None else
+             # No clip, so no length criterion: say exactly which exclusions still happened (the bound ones, which are
+             # structural - a session_bound row has no playback span at all) and which could not be made.
+             f"{len(could)} session(s) could have measured a reply, {len(could_not)} could not have measured one "
+             f"whatever anyone said, {len(short)} ended by the bound and therefore had no playback span to judge, "
+             f"{len(unknown)} carried a class this split does not know - and NO playback was judged by length because "
+             f"the prompt clip could not be read, so short sounds are still counted as opportunities here")),
     }
 
 
