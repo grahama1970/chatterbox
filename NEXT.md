@@ -14285,7 +14285,7 @@ t
    count, and the drill filters them. Counts.rows on the live log is unchanged by the new marker (27).
    Lane suite: 348 passed.
 
-381. [ ] FIND TONIGHT'S RECEIPT WITHOUT LISTING THE DIRECTORY
+381. [x] FIND TONIGHT'S RECEIPT WITHOUT LISTING THE DIRECTORY
    WHY THIS IS NEXT. Item 376 writes one receipt per invocation, which is right - but it means the day job must
    discover the newest file, and a ledger entry that cites a path has to name a filename nobody can predict. The
    347 job currently says "quote the receipt path it prints", which is a human reading stdout again, one step
@@ -14301,6 +14301,36 @@ t
    REFUTE CONDITION. If a stable pointer lets someone quote a rate without noticing the receipt is unsound, the
    pointer must carry the soundness verdict and the window class inline, so citing "latest" cannot launder an
    unsound receipt.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-381-receipt.json, verdict captured).
+   (a) Each invocation updates outputs/readouts/latest.json atomically (temp file + os.replace) naming the newest
+       receipt, its absolute path, written_at, window_class, window_span_human, soundness_ok, rates_withheld and
+       the command it came from.
+   (b) It never replaces or deletes a receipt: the pointer is a separate file pointing AT one. Its own failure is
+       reported and exits 3, leaving the receipt valid, rather than silently keeping a stale pointer.
+   (c) Proven by effect on /tmp out-dirs: two runs -> latest names the SECOND receipt, the first still exists, and
+       both remain on disk; deleting the pointed-at receipt and running again moves the pointer to one that exists
+       (no dangling pointer); an unsound window writes soundness_ok false / rates_withheld true and exits 2, so
+       "latest" cannot launder it.
+   One defect found while testing the pointer itself: it read window["span_human"] directly and raised KeyError on
+   the unknown-window receipt (which has no span). Now read with .get() - the pointer exists for unsound receipts
+   too, which is exactly when it matters. Lane suite: 351 passed.
+
+382. [ ] A RESTART MUST NOT RESET WHAT THE WATCHER KNOWS
+   WHY THIS IS NEXT. The watcher is restarted by hand and by the unit (three times today). Two things currently
+   live only in the process: last_heartbeat (harmless, the next beat re-establishes it) and - more importantly -
+   the report's sense of "this session began at" is derived from log rows, so a restart is visible only as a
+   mechanism-start marker. Nothing joins the two eras, and the day receipt's --since still has to be built by hand
+   from the first beat (the 347 job does exactly that in shell).
+   WHAT "DONE" MEANS.
+     (a) The receipt can compute its own window from the log without a shell-built --since: a --since auto mode
+         (or no --since meaning "from the earliest liveness evidence") that uses the marker/beat boundary item 380
+         records, and says which evidence it used.
+     (b) Restarts are counted from the markers and reported as a number, so "the unit stayed up" is a fact in the
+         receipt rather than an inference from a log's gaps.
+     (c) Proven by running the day receipt with no --since against the live log: it produces a sound receipt whose
+         window starts at the earliest liveness evidence and whose restart count matches the marker rows.
+   REFUTE CONDITION. If auto-scoping to the earliest evidence hides a real pre-beat outage (the reason --since
+   exists), the receipt must still report the excluded pre-boundary time as unattributable rather than dropping it.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE

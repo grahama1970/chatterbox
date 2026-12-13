@@ -209,3 +209,48 @@ def test_nothing_rate_shaped_survives_in_an_unsound_receipt(tmp_path):
     offenders = [d for d in _all_dicts(receipt)
                  if "value" in d and ("numerator" in d or "denominator" in d)]
     assert offenders == [], offenders
+
+
+def test_a_stable_pointer_names_the_newest_receipt_without_replacing_any(tmp_path):
+    """Item 381: a ledger or the day job needs ONE path that stays true, not a directory listing."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00"),
+        row("2026-12-12T18:01:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:02:00-05:00"),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    first = json.loads((out / "latest.json").read_text())["receipt"]
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    pointer = json.loads((out / "latest.json").read_text())
+    assert pointer["receipt"] != first, pointer                # it moved to the newer receipt
+    assert (out / first).exists(), "the first receipt must not be replaced"
+    assert (out / pointer["receipt"]).exists()
+    # the pointer states the verdict inline, so citing "latest" cannot launder an unsound receipt
+    for key in ("soundness_ok", "window_class", "window_span_human", "rates_withheld", "written_at"):
+        assert key in pointer, (key, pointer)
+
+
+def test_the_pointer_reports_withheld_rates_for_an_unsound_receipt(tmp_path):
+    log = write_log(tmp_path / "w.jsonl", [row("2026-12-12T18:00:00-05:00"),
+                                           row("2026-12-12T18:05:00-05:00")])   # no beats at all
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 2
+    pointer = json.loads((out / "latest.json").read_text())
+    assert pointer["soundness_ok"] is False, pointer
+    assert pointer["rates_withheld"] is True, pointer
+
+
+def test_a_deleted_receipt_does_not_leave_a_dangling_pointer(tmp_path):
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00"),
+        row("2026-12-12T18:01:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:02:00-05:00"),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    gone = json.loads((out / "latest.json").read_text())["receipt"]
+    (out / gone).unlink()
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    pointer = json.loads((out / "latest.json").read_text())
+    assert pointer["receipt"] != gone and (out / pointer["receipt"]).exists(), pointer

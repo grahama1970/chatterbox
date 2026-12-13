@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -214,6 +215,27 @@ def main(argv: list[str]) -> int:
             if n > 1000:
                 raise SystemExit("could not find a free receipt name")
     receipt["receipt_path"] = str(path)
+
+    # Item 381: ONE stable path a ledger or the day job can cite without listing the directory. It never replaces a
+    # receipt, and it carries the soundness verdict and window class inline, so citing "latest" cannot launder an
+    # unsound receipt or an hours-window rate into a day claim. Written atomically (temp + rename) so a reader never
+    # sees a half-written pointer; if it fails, say so rather than leaving a stale one.
+    pointer_path = args.out_dir / "latest.json"
+    pointer = {"receipt": path.name, "receipt_path": str(path),
+               "written_at": now.isoformat(),
+               "window_class": receipt["window_class"],
+               "window_span_human": (receipt.get("window") or {}).get("span_human")
+               if isinstance(receipt.get("window"), dict) else None,
+               "soundness_ok": bool(receipt["soundness"]["ok"]),
+               "rates_withheld": not bool(receipt["soundness"]["ok"]),
+               "command": receipt["command"]}
+    try:
+        tmp = pointer_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(pointer, indent=2))
+        os.replace(tmp, pointer_path)
+    except OSError as exc:
+        print(f"  pointer: FAILED to update {pointer_path} ({exc}); the receipt above is still valid")
+        return 3
 
     if args.json:
         print(json.dumps(receipt, indent=2))
