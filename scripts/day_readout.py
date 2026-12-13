@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""One dated receipt per readout, so the ledger can cite a file instead of a terminal paste.
+
+Item 376. Item 347's 24h readout is the measurement that answers "has this lane ever heard a person react", and
+until now its only route into the ledger was somebody pasting terminal output — which is how the 374 window note
+and the CLAIMS 0.028 s claim both went stale: prose quoting a number the command no longer prints.
+
+This writes `<out-dir>/readout-<UTC timestamp>.json` containing the exact command, the report it produced, the unit
+state at write time, and a soundness verdict. The file, not the terminal, is what a ledger entry cites.
+
+Refuse branch (item 376's refute condition): a receipt that counts the same session twice, or quotes a rate whose
+denominator includes time that was never observed, is worse than a paste. Such a receipt is still written - with
+`soundness.ok: false` and the offending count NAMED - and the process exits 2 instead of printing rates.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import pathlib
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPORT = HERE / "play_watcher.py"
+SCHEMA = "chatterbox.day_readout.v1"
+
+
+def unit_state() -> dict:
+    """Best-effort unit facts. Missing systemd is not an error: the receipt says so rather than guessing."""
+    out: dict = {}
+    try:
+        q = subprocess.run(
+            ["systemctl", "--user", "show", "chatterbox-play-watcher.service",
+             "-p", "ActiveState", "-p", "NRestarts", "-p", "MainPID"],
+            capture_output=True, text=True, timeout=10)
+        for line in q.stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                out[k] = v
+    except Exception as exc:                                     # systemd absent, or not a user session
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def run_report(log: pathlib.Path, since: str | None = None) -> tuple[dict, str]:
+    """Return (report_json, exact_command). The command string is what the receipt cites."""
+    argv = [sys.executable, str(REPORT), "--report", "--log", str(log)]
+    if since:
+        # A log that contains rows from before the heartbeat mechanism existed cannot be judged sound as a whole
+        # (measured 2026-12-12: 5106 s of the day log is pre-beat and therefore unattributable). Scoping to the
+        # beat era is how a receipt becomes sound, and the scope travels in the command it cites.
+        argv += ["--since", since]
+    q = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    command = " ".join(argv)
+    if q.returncode != 0 or not q.stdout.strip():
+        raise SystemExit(f"report failed rc={q.returncode}: {q.stderr.strip()[:400]}")
+    return json.loads(q.stdout), command
+
+
+def soundness(report: dict) -> dict:
+    """Name every count that cannot be trusted. An empty problems list is the only 'ok'."""
+    problems: list[str] = []
+    counts = report.get("counts") or {}
+    classified = sum(int(counts.get(k) or 0) for k in
+                     ("reply_measured", "no_audible_speech", "unmeasurable_rig_audio_joined",
+                      "unmeasurable_invalid_span", "unclassified"))
+    rows = int(counts.get("rows") or 0)
+    if classified != rows:
+        problems.append(f"classification counts sum to {classified} but rows is {rows}: "
+                        f"a session would be counted twice or dropped")
+
+    # The sum check above is a cheap invariant, but on its own it can never fire: report() derives `rows` and the
+    # classes from the same list. These checks compare INDEPENDENTLY produced numbers - the rates against the
+    # counts - so they can actually fail when something double-counts (a check that cannot fire implies a check
+    # that does not exist; that was item 367's lesson).
+    rates = report.get("rates") or {}
+    cap = rates.get("capture_rate") or {}
+    if cap:
+        if int((cap.get("numerator") or {}).get("count") or 0) != rows:
+            problems.append(f"capture_rate numerator {cap['numerator']['count']} != counts.rows {rows}")
+        if int((cap.get("denominator") or {}).get("count") or 0) != int(counts.get("playbacks_observed") or 0):
+            problems.append(f"capture_rate denominator {cap['denominator']['count']} != "
+                            f"counts.playbacks_observed {counts.get('playbacks_observed')}")
+    rr = rates.get("reply_rate") or {}
+    if rr:
+        measurable = int(counts.get("reply_measured") or 0) + int(counts.get("no_audible_speech") or 0)
+        if int((rr.get("numerator") or {}).get("count") or 0) != int(counts.get("reply_measured") or 0):
+            problems.append(f"reply_rate numerator {rr['numerator']['count']} != "
+                            f"counts.reply_measured {counts.get('reply_measured')}")
+        if int((rr.get("denominator") or {}).get("count") or 0) != measurable:
+            problems.append(f"reply_rate denominator {rr['denominator']['count']} != "
+                            f"reply_measured + no_audible_speech {measurable}")
+
+    window = report.get("window") or {}
+    if window.get("known") is False:
+        problems.append("window is UNKNOWN: no span can be claimed, so no rate describes a window")
+    if float(window.get("unattributed_s") or 0) > 0:
+        problems.append(f"{window['unattributed_s']} s of the span is unattributable "
+                        f"(no heartbeat rows): it must not enter a denominator as observation")
+    return {"ok": not problems, "problems": problems}
+
+
+def window_class(span_s: float, known: bool = True) -> str:
+    """Same thresholds as play_watcher._human, so the class can never contradict the rendered span.
+
+    Measured 2026-12-12: a 102 s span printed "2min" beside class "seconds"; and with no days rung a >2 day
+    accumulation rendered "3.0d" beside class "hours" (independent review F1). An UNKNOWN window gets the class
+    "unknown" rather than a substituted unit (F2).
+    """
+    if not known:
+        return "unknown"
+    if span_s >= 172800:      # _human switches to days at 2 days
+        return "days"
+    if span_s >= 5400:        # _human switches to hours at 1.5 h
+        return "hours"
+    if span_s >= 90:          # _human switches to minutes at 90 s
+        return "minutes"
+    return "seconds"
+
+
+def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
+    report, command = run_report(log, since)
+    sound = soundness(report)
+    window = report.get("window") or {}
+    span = float(window.get("span_s") or 0.0)
+    receipt = {
+        "schema": SCHEMA,
+        "written_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "command": command,
+        "log": str(log),
+        "since": since,
+        # The live unit is NOT the process that wrote the log (F4): say which one this is.
+        "unit": unit_state(),
+        "unit_describes": "live unit state at write time, not the producer of this log",
+        "window_class": window_class(span, known=window.get("known") is not False),
+        "window": window,
+        "counts": report.get("counts"),
+        # Refuse branch, made true in the FILE and not only on stdout: an unsound receipt carries no rates, so
+        # nothing can be quoted out of it (independent review, item 376 F6). The counts and the problems remain,
+        # because they are what a reader needs to see WHY it is unsound.
+        "rates": (report.get("rates") if sound["ok"] else None),
+        "rates_withheld": (None if sound["ok"] else
+                           "withheld: this receipt is unsound, so no rate may be quoted from it"),
+        "human_replies": report.get("human_replies"),
+        "refusal_codes": report.get("refusal_codes"),
+        "soundness": sound,
+        # The embedded raw report carried its own copy of the rates, so withholding the top-level key left the
+        # numbers quotable inside the same file (independent review, item 376 F6, round 3). The copy is stripped.
+        "report": (report if sound["ok"] else
+                   {k: v for k, v in report.items() if k != "rates"}
+                   | {"rates_withheld": "withheld: this receipt is unsound"}),
+        "report_rates_stripped": not sound["ok"],
+    }
+    return receipt, report
+
+
+def _secs(value, label: str) -> str:
+    """Never render a missing field as "None": on an UNKNOWN window these are absent, and "quiet Nones" is not a
+    number a reader can use (independent review, item 376 C1)."""
+    return "n/a" if value is None else f"{label} {value}s"
+
+
+def human_summary(receipt: dict) -> str:
+    w = receipt["window"]
+    c = receipt["counts"] or {}
+    h = receipt["human_replies"] or {}
+    lines = [
+        f"day readout  {receipt['written_at']}",
+        f"  window : {w.get('span_human') or 'unknown'} ({w.get('first') or 'n/a'} -> {w.get('last') or 'n/a'}), "
+        f"class {receipt['window_class']}",
+        f"  time   : {_secs(w.get('quiet_gap_s'), 'quiet')} | {_secs(w.get('downtime_s'), 'downtime')} | "
+        f"{_secs(w.get('missed_beats_s'), 'missed_beats')} | "
+        f"{_secs(w.get('indistinguishable_s'), 'indistinguishable')} | "
+        f"{_secs(w.get('unattributed_s'), 'unattributable')}",
+        f"  counts : rows {c.get('rows')} | playbacks {c.get('playbacks_observed')} | "
+        f"reply_measured {c.get('reply_measured')} | no_speech {c.get('no_audible_speech')} | "
+        f"rig_audio {c.get('unmeasurable_rig_audio_joined')} | unclassified {c.get('unclassified')}",
+        f"  replies: attributed {h.get('attributed_to_a_known_playback')} | classified {h.get('classified_reply_rows')}"
+        f" | without provenance {h.get('rows_without_provenance')}",
+        f"  sound  : {'OK' if receipt['soundness']['ok'] else 'UNSOUND - ' + '; '.join(receipt['soundness']['problems'])}",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--log", required=True, type=pathlib.Path)
+    ap.add_argument("--out-dir", type=pathlib.Path,
+                    default=pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/readouts"))
+    ap.add_argument("--since", help="ISO timestamp: judge only rows at or after this (scopes out the pre-beat era)")
+    ap.add_argument("--json", action="store_true", help="print the receipt instead of the human summary")
+    args = ap.parse_args(argv)
+
+    if not args.log.exists():
+        raise SystemExit(f"no log at {args.log}")
+    receipt, _report = build(args.log, args.since)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    # Microseconds AND a collision check: two invocations in the same second overwrote each other and the day
+    # receipt was destroyed by a minutes-long check (measured 2026-12-12). A receipt is never replaced.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
+    # Exclusive create (F5): exists()+write is a TOCTOU window, and the claim is "never overwrites".
+    payload = json.dumps(receipt, indent=2)
+    n = 0
+    while True:
+        path = args.out_dir / (f"readout-{stamp}.json" if not n else f"readout-{stamp}-{n}.json")
+        try:
+            with open(path, "x") as fh:
+                fh.write(payload)
+            break
+        except FileExistsError:
+            n += 1
+            if n > 1000:
+                raise SystemExit("could not find a free receipt name")
+    receipt["receipt_path"] = str(path)
+
+    if args.json:
+        print(json.dumps(receipt, indent=2))
+    else:
+        print(human_summary(receipt))
+        if not receipt["soundness"]["ok"]:
+            print("  rates  : WITHHELD (receipt is unsound; counts and problems above)")
+        print(f"  receipt: {path}")
+    return 0 if receipt["soundness"]["ok"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

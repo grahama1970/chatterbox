@@ -1,0 +1,211 @@
+"""The day readout must be a dated file a ledger can cite, with its own soundness verdict.
+
+Item 376. Failures this guards:
+  * prose quoting a number the command no longer prints (the 374 window note, the CLAIMS 0.028 s claim);
+  * a receipt that quotes a rate whose denominator contains time nobody observed.
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+import day_readout as dr  # noqa: E402
+
+
+def write_log(path: pathlib.Path, rows: list[dict]) -> pathlib.Path:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return path
+
+
+def row(at: str, **kw) -> dict:
+    base = {"schema": "chatterbox.play_watch.v1", "attempt": 1, "playbacks_in_session": 1,
+            "reply_classification": "no_audible_speech", "at": at, "clock_measured": False,
+            "recorder_lost_s": 0.1}
+    base.update(kw)
+    return base
+
+
+def beat(at: str, interval: float = 60.0) -> dict:
+    return {"schema": "chatterbox.play_watch.v1", "heartbeat": True, "at": at,
+            "heartbeat_s": interval, "attempt": None, "playbacks_in_session": 0,
+            "reply_classification": "heartbeat"}
+
+
+def test_a_day_long_window_is_written_as_hours_with_the_command_it_came_from(tmp_path, capsys):
+    # A real day: a session every 6 h, with beats at the interval the log declares (1 h), so every gap is covered.
+    import datetime as _dt
+    base = _dt.datetime(2026, 12, 12, tzinfo=_dt.timezone.utc)
+    rows = []
+    for hour in range(0, 25):
+        at = (base + _dt.timedelta(hours=hour)).isoformat()
+        rows.append(row(at) if hour % 6 == 0 else beat(at, interval=3600.0))
+    log = write_log(tmp_path / "l.jsonl", rows)
+    rc = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")])
+    assert rc == 0
+    files = sorted((tmp_path / "out").glob("readout-*.json"))
+    assert len(files) == 1, files
+    receipt = json.loads(files[0].read_text())
+    assert receipt["schema"] == dr.SCHEMA
+    assert receipt["window_class"] == "hours"
+    assert "play_watcher.py" in receipt["command"] and " --report " in receipt["command"]
+    assert receipt["soundness"]["ok"] is True, receipt["soundness"]
+    # the file, not the terminal, carries the facts
+    for key in ("window", "counts", "rates", "human_replies", "refusal_codes", "report"):
+        assert key in receipt, key
+    out = capsys.readouterr().out
+    assert "hours" in out and "receipt:" in out
+
+
+def test_a_minutes_long_check_cannot_be_read_as_a_day(tmp_path):
+    log = write_log(tmp_path / "m.jsonl", [row("2026-12-12T00:00:00+00:00"), beat("2026-12-12T00:01:00+00:00"),
+                                           row("2026-12-12T00:02:00+00:00"), beat("2026-12-12T00:03:00+00:00"),
+                                           row("2026-12-12T00:04:00+00:00")])
+    rc = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out"), "--json"])
+    assert rc == 0
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert receipt["window_class"] == "minutes", receipt["window"]
+    assert receipt["window"]["span_human"].endswith("min")
+    # the class and the rendered span may never disagree
+    assert dr.window_class(102.0) == "minutes"   # 102 s renders as "2min"
+    assert dr.window_class(60.0) == "seconds"
+    assert dr.window_class(7200.0) == "hours"
+    assert dr.window_class(200000.0) == "days"        # F1: >2 days must not claim "hours"
+    assert dr.window_class(0.0, known=False) == "unknown"   # F2
+
+
+def test_an_unknown_window_is_marked_unsound_and_exits_2(tmp_path):
+    # rows with no usable timestamp cannot bound a window
+    log = write_log(tmp_path / "u.jsonl", [row("2026-12-12T00:00:00+00:00"),
+                                           {k: v for k, v in row("2026-12-12T00:01:00+00:00").items() if k != "at"}])
+    rc = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out"), "--json"])
+    assert rc == 2
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert receipt["soundness"]["ok"] is False
+    assert any("UNKNOWN" in p for p in receipt["soundness"]["problems"]), receipt["soundness"]
+
+
+def test_unattributable_time_is_named_rather_than_counted_as_observation(tmp_path):
+    # no heartbeat rows at all and a 20-minute gap: that span cannot be called observed
+    log = write_log(tmp_path / "a.jsonl", [row("2026-12-12T00:00:00+00:00"), row("2026-12-12T00:20:00+00:00")])
+    rc = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out"), "--json"])
+    assert rc == 2
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert receipt["soundness"]["ok"] is False
+    assert any("unattributable" in p for p in receipt["soundness"]["problems"])
+
+
+def test_each_invocation_writes_its_own_dated_file(tmp_path):
+    # a short gap COVERED by beats at the 60 s cadence: 00:00 -> 00:02 with a beat at 00:01
+    log = write_log(tmp_path / "l.jsonl", [row("2026-12-12T00:00:00+00:00"), beat("2026-12-12T00:01:00+00:00"),
+                                           row("2026-12-12T00:02:00+00:00")])
+    # Two invocations in the SAME second must not overwrite each other: the first version did, and a minutes-long
+    # check destroyed the day receipt (measured 2026-12-12).
+    assert dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")]) == 0
+    assert dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")]) == 0
+    files = sorted((tmp_path / "out").glob("readout-*.json"))
+    assert len(files) == 2, files
+    assert len({f.name for f in files}) == 2
+
+
+def test_a_rate_that_disagrees_with_its_counts_is_named():
+    """A check that cannot fire implies a check that does not exist: the counts-sum test alone is vacuous because
+    report() derives both numbers from the same rows. These cross-checks can fail."""
+    report = {
+        "counts": {"rows": 4, "playbacks_observed": 4, "reply_measured": 1, "no_audible_speech": 3,
+                   "unmeasurable_rig_audio_joined": 0, "unmeasurable_invalid_span": 0, "unclassified": 0},
+        "rates": {"capture_rate": {"numerator": {"count": 4}, "denominator": {"count": 4}},
+                  "reply_rate": {"numerator": {"count": 2},          # wrong: counts say 1
+                                 "denominator": {"count": 4}}},
+        "window": {"known": True, "unattributed_s": 0},
+    }
+    verdict = dr.soundness(report)
+    assert verdict["ok"] is False
+    assert any("reply_rate numerator" in p for p in verdict["problems"]), verdict
+
+
+def test_a_consistent_report_is_sound():
+    report = {
+        "counts": {"rows": 2, "playbacks_observed": 3, "reply_measured": 0, "no_audible_speech": 2,
+                   "unmeasurable_rig_audio_joined": 0, "unmeasurable_invalid_span": 0, "unclassified": 0},
+        "rates": {"capture_rate": {"numerator": {"count": 2}, "denominator": {"count": 3}},
+                  "reply_rate": {"numerator": {"count": 0}, "denominator": {"count": 2}}},
+        "window": {"known": True, "unattributed_s": 0},
+    }
+    assert dr.soundness(report)["ok"] is True
+
+
+def test_scoping_to_the_beat_era_makes_a_receipt_sound(tmp_path):
+    """The day log contains rows from before heartbeats existed; a whole-log rate is unsound, and the receipt must
+    say so until it is scoped. --since travels into the cited command."""
+    log = write_log(tmp_path / "s.jsonl", [
+        row("2026-12-12T17:20:00+00:00"), row("2026-12-12T17:40:00+00:00"),   # pre-beat era
+        beat("2026-12-12T18:00:00+00:00"), row("2026-12-12T18:00:30+00:00"),
+        beat("2026-12-12T18:01:00+00:00"), row("2026-12-12T18:02:00+00:00"),
+    ])
+    whole = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "a"), "--json"])
+    assert whole == 2, "a whole-log receipt must be marked unsound while pre-beat time is in the window"
+    scoped = dr.main(["--log", str(log), "--out-dir", str(tmp_path / "b"), "--json",
+                      "--since", "2026-12-12T18:00:00+00:00"])
+    assert scoped == 0, "scoped to the beat era the same log is sound"
+    receipt = json.loads(sorted((tmp_path / "b").glob("readout-*.json"))[0].read_text())
+    assert "--since" in receipt["command"]
+    assert receipt["soundness"]["ok"] is True
+    assert float(receipt["window"].get("unattributed_s") or 0) == 0.0
+
+
+def test_a_heartbeat_only_log_summarises_without_none(tmp_path, capsys):
+    """F3: the heartbeat-only window lacked indistinguishable_s, so the summary printed "indistinguishable None"."""
+    log = write_log(tmp_path / "h.jsonl", [beat("2026-12-12T18:0{m}:00+00:00".format(m=m), interval=60.0)
+                                           for m in range(4)])
+    assert dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")]) in (0, 2)
+    out = capsys.readouterr().out
+    assert "None" not in out, out
+
+
+def test_unit_state_is_labelled_as_not_the_log_producer(tmp_path):
+    log = write_log(tmp_path / "u2.jsonl", [row("2026-12-12T00:00:00+00:00"), beat("2026-12-12T00:01:00+00:00"),
+                                            row("2026-12-12T00:05:00+00:00")])
+    dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")])
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert "not the producer" in receipt["unit_describes"]
+
+
+def test_an_unsound_receipt_carries_no_quotable_rates(tmp_path, capsys):
+    """F6: the discipline must live in the file, not only on stdout - an unsound receipt held rates that a reader
+    could quote beside ok:false."""
+    log = write_log(tmp_path / "u.jsonl", [row("2026-12-12T00:00:00+00:00"),
+                                           {k: v for k, v in row("2026-12-12T00:01:00+00:00").items() if k != "at"}])
+    assert dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out")]) == 2
+    out = capsys.readouterr().out
+    assert "None" not in out, out
+    assert "WITHHELD" in out
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert receipt["rates"] is None
+    assert "withheld" in (receipt["rates_withheld"] or "")
+
+
+def _all_dicts(node):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _all_dicts(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _all_dicts(v)
+
+
+def test_nothing_rate_shaped_survives_in_an_unsound_receipt(tmp_path):
+    """Round 3's finding: withholding the top-level "rates" left a full copy inside the embedded report, so the
+    numbers were still quotable from the same file. Checked recursively, not by top-level key."""
+    log = write_log(tmp_path / "u.jsonl", [row("2026-12-12T00:00:00+00:00"),
+                                           {k: v for k, v in row("2026-12-12T00:01:00+00:00").items() if k != "at"}])
+    assert dr.main(["--log", str(log), "--out-dir", str(tmp_path / "out"), "--json"]) == 2
+    receipt = json.loads(sorted((tmp_path / "out").glob("readout-*.json"))[0].read_text())
+    assert receipt["rates"] is None
+    assert receipt["report_rates_stripped"] is True
+    offenders = [d for d in _all_dicts(receipt)
+                 if "value" in d and ("numerator" in d or "denominator" in d)]
+    assert offenders == [], offenders

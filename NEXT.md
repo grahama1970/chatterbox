@@ -14171,7 +14171,31 @@ t
    The refute condition was checked rather than assumed: writing beats during a capture changes no capture rate, no
    reply classification and no denominator, because beats never enter `rows`.
 
-376. [ ] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
+377. [x] ONE LATE BEAT IS NOT DEATH
+   WHY THIS CAME UP. Item 375 made beats survive captures, which exposed the threshold underneath: the report called
+   a gap "downtime" as soon as it exceeded 1.2 x the 60 s beat interval, i.e. after ONE beat was slightly late. The
+   watcher's loop runs transcription synchronously, so a live process can legitimately miss one beat. This was found
+   by search (not by reading my own code): the standard failure-detector default is T = 3 x interval precisely to
+   tolerate one or two missed beats, with phi-accrual detectors adapting from the observed interval distribution.
+   DONE 2026-12-13, landed 97b1d2dc. Reviewer: deepseek PASS round 3 (/tmp/chatterbox-377-receipt3.json, valid).
+   (a) Measured the premise first: the lane venv transcribes a 3 s clip in 2.0 s wall (base.en, model load dominates),
+       plus ~1-2 s filing - so one late beat is ordinary, not evidence of a crash.
+   (b) BEAT_LATE_S = 1.2, BEAT_DEAD_S = 2.0, and a new band: missed_beats (>1.2x, <=2x interval) claims NOTHING;
+       downtime now requires two missed beats (120 s). Live: the real 183 s unit stop still reads downtime; the
+       102 s capture-spanning gap reads missed_beats.
+   (c) Round 1 of review FAILED a real defect this exposed: every gap BEFORE the first heartbeat row (17:20 -> 18:45,
+       the pre-beat era) was labelled downtime/missed_beats from beats that did not exist yet - 100% of the reported
+       downtime_s sat in that window. Now: a gap needs a beat AT OR BEFORE it to be judged at all (otherwise
+       unknown_no_heartbeats), "quiet" requires beats to COVER the gap (no stretch over tolerance), and the span
+       reports unattributed_s instead of absorbing that time into a rate.
+   (d) Round 2 FAILED another real defect: the heartbeat-only branch computed quiet_gap_s as span - downtime_s only,
+       so a missed-beat gap was counted as quiet observation. quiet now subtracts both failing bands.
+   (e) Live day log after all of it: quiet 8979 s | downtime 0 s | missed_beats 0 s | indistinguishable 18 s |
+       unattributed 5106 s (the pre-beat era, named rather than claimed). Tests: 342 passed in the lane suites.
+   The threshold itself was reviewed on the numbers: 2 x 60 s = 120 s leaves only 18 s on top of the 102 s verified
+   live-but-busy span - tight on purpose, and the wrong direction to err in (missed_beats claims nothing).
+
+376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
    WHY THIS IS NEXT. Item 347's 24h readout is the one measurement that answers "has this lane ever heard a person
    react", and its result is scheduled for 2026-12-13 17:19 -05:00 (job PgLdRbLSST). Today the only way that result
    can enter the ledger is somebody pasting terminal output into NEXT.md, which is how the 374 window note and the
@@ -14190,3 +14214,29 @@ t
    REFUTE CONDITION. If the readout would count the same session twice (e.g. a session row plus its reconstruction)
    or would report a rate whose denominator includes unattributable time as if it were observation, it must refuse
    and say which count is unsound. A receipt that launders an unclear window into a rate is worse than a paste.
+   DONE 2026-12-13. scripts/day_readout.py writes outputs/readouts/readout-<UTC stamp>.json per invocation.
+   Reviewer: deepseek PASS round 4 (/tmp/chatterbox-376-receipt4.json, verdict captured).
+   (a) Each receipt carries: schema, written_at, the exact COMMAND, log path, --since scope, unit state labelled
+       "live unit at write time, not the producer of this log", window_class, window (span/quiet/downtime/
+       missed_beats/indistinguishable/unattributable), counts, rates, human_replies, refusal_codes, a soundness
+       verdict, and the report. stdout stays a human summary ending in the receipt path.
+   (b) Proven twice, files only: a 3.9 h day-log receipt (class hours, span 3.9h) and a 2 min check receipt
+       (class minutes, span 2min) - both on disk at once, neither replaced, each naming its command and log.
+       A reader can tell them apart from the file alone, which is the whole point: the 374 window note and the
+       CLAIMS 0.028 s claim both went stale because the only record was terminal output.
+   (c) The refute branch is implemented in the FILE, not just on stdout: an unsound receipt (UNKNOWN window, or
+       unattributable seconds in the span) is written with rates: null, the raw report's rates stripped, a
+       report_rates_stripped flag, and the offending count named; exit 2. A recursive test walks the whole JSON and
+       asserts no rate-shaped dict survives.
+   Two defects my own proof caught: two invocations in the same second OVERWROTE the day receipt (now an exclusive
+   create, open(...,"x") with retry); and window_class said "seconds" beside a span rendered "2min" (thresholds now
+   mirror _human, including a days rung found by review).
+   Review history: round 1 PASS with 5 ranked findings, round 2 FAIL (unsound receipt still held quotable rates;
+   summary printed "None"), round 3 FAIL (the embedded report still carried the rates - the withheld key was only
+   top-level), round 4 PASS with a recursive guard. Each finding was real; the file-only discipline is what the
+   rounds converged on.
+   THE SCOPE POINT, stated because it matters for reading the receipts: the whole day log is UNSOUND by design -
+   5106 s of it predates the heartbeat mechanism and cannot be attributed - so the day receipt is run with
+   --since 2026-12-12T18:45:00-05:00 to cover the beat era, and the command it cites carries that scope.
+   Lane suite: 342 passed.
+
