@@ -15472,7 +15472,11 @@ t
        never a hidden delay.
    Suites: system python3 430 passed; .venv 422 passed, 2 skipped.
 
-414. [ ] THE LANE STILL HAS NO STANDING INSTRUMENT FOR ITS ONE HUMAN STEP
+414. [x] THE LANE STILL HAS NO STANDING INSTRUMENT FOR ITS ONE HUMAN STEP
+
+   HOW TO RUN IT (the whole thing, no flags):   bash scripts/listen_once.sh
+   It prints one word - PASS / UNMEASURED / RIG_FAILURE / BUSY - tells you when to speak and for how long, and names the
+   receipt path. It derives the turn id itself so the reply is attributable without you knowing what a turn id is.
    WHY THIS IS NEXT, with the evidence. Items 388-413 made one-off runs honest: refusal levels, pre-flight, provenance,
    retention, rehearsal, retraction, annotation, attribution, transcription, chain receipt, test-traffic marking, and now
    a clean-window guard. But the one thing that needs a person (a drill run) is still started by hand, from memory of what
@@ -15489,3 +15493,40 @@ t
    REFUTE CONDITION. If the outcome vocabulary would let a human see "PASS" without a measured reply, the command must
    not print PASS: the words the person sees are part of the instrument, and a cheerful word over an unmeasured run is
    the same defect as a false reply row.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-414-receipt.json, verdict captured).
+   (a) ONE COMMAND, no flags: `bash scripts/listen_once.sh`. It pre-flights the rig, waits for a clean capture window or
+       refuses in one sentence, plays the prompt, tells the person when to speak and for how long, and ends with one word
+       plus the receipt path. Documented in NEXT.md beside this item, and the same words appear in the script's header.
+   (b) It derives the turn id itself ("listen once - turn turn-<timestamp>"), so a reply is attributable without the
+       person knowing what a turn id is (item 408), and refuses before playback if one cannot be derived.
+   (c) PROVEN with no positional flags, on two different outcomes:
+         dirty window  -> RESULT: BUSY, "nothing was played", rc 8, zero playback lines
+         muted mic     -> RESULT: RIG_FAILURE, "not a failed attempt by you", rc 6, no PASS
+       Exit contract: 0 PASS / 1 UNMEASURED / 6 RIG_FAILURE / 8 BUSY.
+   REFUTE CONDITION HONOURED: PASS requires cls == reply_measured AND a non-empty transcript; everything else, including a
+       measured reply whose words could not be read, is UNMEASURED. A test asserts exactly that condition, so a cheerful
+       word over an unmeasured run is not reachable.
+   DEFECT FOUND BY THIS ITEM, in my own front door: a RIG_FAILURE payload carries no "row", so the payload filter dropped
+       it and the command told the person "nobody's voice was captured" for a MUTED MICROPHONE - item 392's failure,
+       reintroduced at the front door. Fixed by accepting any verdict payload and mapping rc 6 explicitly; re-proven.
+   A fixture of mine was also wrong in a way that matters: I first tested the BUSY path with a DIGITAL-SILENCE capture,
+       which the pre-flight correctly called RIG_FAILURE before the window guard ran - the test now uses room-level audio
+       so it exercises the gate it claims to test.
+   Suites: system python3 434 passed; .venv 426 passed, 2 skipped.
+
+415. [ ] NO ONE HAS RUN THE COMMAND I JUST BUILT
+   WHY THIS IS NEXT. Item 414's evidence is that the front door REFUSES correctly (BUSY, RIG_FAILURE). Its three other
+   outcomes - PASS, UNMEASURED - have never been produced by a real invocation of `bash scripts/listen_once.sh`, because
+   both require a clean window and a real playback. That is the same gap this lane keeps finding: a mechanism proven by
+   its refusals and never by its success path. A front door whose success path has never opened is a claim, not an
+   instrument.
+   WHAT "DONE" MEANS.
+     (a) One real invocation on a clean window, with nobody speaking, ends in RESULT: UNMEASURED (not PASS, not BUSY) and
+         names the row and receipt it produced - proving the success path opens and still refuses to overclaim.
+     (b) The same invocation's receipt is readable by the chain receipt, so a person's one word (UNMEASURED) and the
+         instrument's evidence agree.
+     (c) The run is marked as operator test traffic (item 411) unless a person actually spoke, so a no-speaker run cannot
+         later be mistaken for the room being silent.
+   REFUTE CONDITION. If producing UNMEASURED requires the same human voice as PASS, the item records NOT RUN with that
+   dependency named - the front door's success path may remain unexercised rather than be demonstrated by a fixture and
+   called done.
