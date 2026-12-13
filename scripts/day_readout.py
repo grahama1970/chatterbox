@@ -21,6 +21,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPORT = HERE / "play_watcher.py"
@@ -91,6 +92,19 @@ def producer(log: pathlib.Path, unit: dict) -> dict:
     return out
 
 
+def log_facts(log: pathlib.Path) -> dict:
+    """Item 386: state how big the log is, so growth is visible before it becomes a surprise.
+
+    Every reader here is O(file) per invocation; at ~1.4k rows/day that is fine, but a receipt that never says how
+    large the input was cannot show the day it stopped being fine.
+    """
+    try:
+        st = log.stat()
+        return {"path": str(log), "bytes": st.st_size, "mtime": st.st_mtime}
+    except OSError as exc:
+        return {"path": str(log), "bytes": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def liveness_evidence(log: pathlib.Path) -> dict:
     """Item 382: the log states when liveness recording began (item 380's marker) and how often it restarted.
 
@@ -98,6 +112,7 @@ def liveness_evidence(log: pathlib.Path) -> dict:
     used by the receipt, instead of two that can disagree.
     """
     rows = []
+    _t0 = time.perf_counter()
     for line in log.read_text().splitlines():
         if line.strip():
             try:
@@ -119,7 +134,8 @@ def liveness_evidence(log: pathlib.Path) -> dict:
                                    - datetime.datetime.fromisoformat(earliest_row)).total_seconds())
         except ValueError:
             excluded_s = 0.0
-    return {"mechanism_starts": len(markers),
+    return {"scan_s": round(time.perf_counter() - _t0, 4), "rows_read": len(rows),
+            "mechanism_starts": len(markers),
             "restarts": max(0, len(markers) - 1),
             "boundary_at": boundary_at,
             "boundary_source": boundary_source,
@@ -259,6 +275,12 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "since": since,
         "since_source": scope_source,
         "liveness": live,
+        # Item 386: the input's size, and the measured cost of the two passes over it (this scan, plus the report
+        # subprocess). Declared rather than assumed: a shared single pass would have to change report()'s contract.
+        "log_file": log_facts(log),
+        "read_cost": {"scan_s": live.get("scan_s"), "rows_read": live.get("rows_read"),
+                      "passes": 2,
+                      "note": "two passes over one log (this scan + the report subprocess); measured, not assumed"},
         # The live unit is NOT necessarily the process that wrote the log (F4): say which one this is, and whether
         # the relationship could be determined at all (item 384).
         "unit": unit,

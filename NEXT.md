@@ -14437,7 +14437,7 @@ t
    marker_claims_disputed_by_beats while the measured cadence sets the tolerance (the spanning gap stays quiet, not
    downtime). That dispute path is pinned by test. Lane suite: 361 passed.
 
-386. [ ] THE REPORT MUST SURVIVE ITS OWN LOG'S GROWTH
+386. [x] THE REPORT MUST SURVIVE ITS OWN LOG'S GROWTH
    WHY THIS IS NEXT. Every reader now re-reads the whole log per invocation: report() parses every line to rebuild
    gaps, eras, markers and disputes, and day_readout re-reads it again for liveness_evidence(). At 60 s beats and a
    session row per playback the log grows ~1.4k rows/day, and a day readout already re-reads ~27 rows; the real cost
@@ -14452,6 +14452,30 @@ t
          in a measured time that is recorded - not asserted.
    REFUTE CONDITION. If a single shared pass would change any number (rates, gaps, boundary), the two passes stay
    and the duplication is kept, with the reason stated - correctness outranks the cost.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-386-receipt.json, verdict captured).
+   (a) The receipt now carries log_file {path, bytes, mtime} (a failed stat is a NAMED error, not a zero size that
+       would read like an empty log) and read_cost {scan_s, rows_read, passes: 2, note}.
+   (b) The duplication is DECLARED rather than removed: two passes (this scan + the report subprocess) are recorded
+       with the reason - sharing one pass would have to change report()'s contract, and correctness outranks the cost.
+   (c) Measured, not asserted, on the live log: bytes 95,742, rows_read 263, scan_s 0.0014. A doubled copy in /tmp
+       (526 rows) scans in 0.0026 - linear in rows, so at ~1.4k rows/day the reader is milliseconds, and the receipt
+       now shows the size the day it stops being so.
+   Lane suite: 363 passed.
+
+387. [ ] A SESSION ROW MUST CARRY ITS OWN BEAT ERA
+   WHY THIS IS NEXT. Item 385 made cadence changes visible as events and item 379 judges each gap by the era it
+   happened in, but a SESSION row still carries no era: a reader wanting to know "was this playback captured under a
+   60 s or a 300 s watcher" has to reconstruct it by finding the nearest heartbeat before the row and reading its
+   heartbeat_s - which is exactly the inference items 380/385 replaced for the mechanism start.
+   WHAT "DONE" MEANS.
+     (a) New session rows record the beat interval in force at the moment they were written (e.g. beat_interval_s),
+         alongside the existing fields, so a row is self-describing.
+     (b) The report prefers the row's own field and falls back to the nearest-beat inference only for rows written
+         before the field existed - naming which it used, per gap era.
+     (c) Proven by a new session row from the live unit carrying the field, and by the report showing the fallback
+         path on a fixture of older rows.
+   REFUTE CONDITION. If a row's own beat_interval_s can disagree with the heartbeats around it, the heartbeats win
+   and the row is named as stale - a self-describing row must never outrank the beats it sits among.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE

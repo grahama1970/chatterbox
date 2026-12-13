@@ -407,3 +407,31 @@ def test_a_missing_unit_cannot_read_as_no_restarts(tmp_path, monkeypatch):
     assert rc == 2, receipt["soundness"]
     assert receipt["producer"]["state"] == "UNDETERMINED", receipt["producer"]
     assert "cannot speak to" in " ".join(receipt["soundness"]["problems"]), receipt["soundness"]
+
+
+def test_the_receipt_states_the_log_size_and_the_cost_of_reading_it(tmp_path):
+    """Item 386: growth must be visible in the receipt, and the two passes are declared, not assumed."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+        row("2026-12-12T18:31:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) == 0
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert receipt["log_file"]["bytes"] == log.stat().st_size, receipt["log_file"]
+    assert receipt["read_cost"]["rows_read"] == 3, receipt["read_cost"]   # exactly the three rows written
+    assert receipt["read_cost"]["passes"] == 2, receipt["read_cost"]
+    assert isinstance(receipt["read_cost"]["scan_s"], float) and receipt["read_cost"]["scan_s"] >= 0
+
+
+def test_a_doubled_log_reads_about_twice_the_rows(tmp_path):
+    """The cost is linear in rows; this pins the row accounting rather than a wall-clock threshold."""
+    base = [row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+            row("2026-12-12T18:30:00-05:00")]
+    one = write_log(tmp_path / "one.jsonl", base)
+    two = tmp_path / "two.jsonl"
+    two.write_text(one.read_text() + one.read_text())
+    a, b = dr.liveness_evidence(one), dr.liveness_evidence(two)
+    assert b["rows_read"] == 2 * a["rows_read"], (a["rows_read"], b["rows_read"])
+    assert b["scan_s"] >= 0 and a["scan_s"] >= 0
