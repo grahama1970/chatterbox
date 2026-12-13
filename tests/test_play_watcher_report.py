@@ -913,3 +913,42 @@ def test_the_live_split_shape_is_two_single_playback_sessions(tmp_path):
     d = __import__("json").loads(buf.getvalue())
     assert d["counts"]["reply_measured"] == 0
     assert "unmeasurable_rig_audio_joined" not in __import__("json").dumps(d.get("measurability") or {})
+
+
+# --- item 441: a merged session can never be a measured reply --------------------------------------------------------
+
+def test_a_merged_session_keeps_its_class_but_is_never_counted():
+    """Item 441's REFUTE branch, per item 357: a reply heard in a merged session really was heard, so the CLASS stays
+    reply_measured - what is refused is the COUNT (test_a_stored_merged_reply_is_not_usable_and_is_named)."""
+    pw = _pw()
+    assert pw.classify(True, 2, False) == "reply_measured"      # heard: keep the class
+    assert pw.classify(False, 2, False) == "unmeasurable_rig_audio_joined"
+
+
+def test_a_single_playback_with_energy_is_still_a_reply():
+    """The re-ordering must not cost a real single-playback measurement."""
+    pw = _pw()
+    assert pw.classify(True, 1, False) == "reply_measured"
+    assert pw.classify(False, 1, False) == "no_audible_speech"
+    assert pw.classify(True, 1, True) == "unmeasurable_invalid_span"
+
+
+def test_a_stored_merged_reply_is_not_usable_and_is_named(tmp_path):
+    """Item 441(b): a row that contradicts the rule is refused AND listed, not silently dropped."""
+    import io, contextlib, json
+    pw = _pw()
+    base = {"schema": "chatterbox.play_watch.v1", "playback_end_s": 2.6, "gap_s": 0.4,
+            "ended_by": "counted_stream_end", "reply_classification": "reply_measured", "turn_id": "turn-X"}
+    rows = [{**base, "at": "2026-12-13T18:03:27-05:00", "playbacks_in_session": 2},
+            {**base, "at": "2026-12-13T18:10:09-05:00", "playbacks_in_session": 1}]
+    log = tmp_path / "merged.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    (tmp_path / "presence.jsonl").write_text("".join(
+        json.dumps({"presence_signal": "operator_confirmation", "at": r["at"], "spoke": "yes", "by": "g",
+                    "ts": "2026-12-13T23:00:00Z"}) + "\n" for r in rows))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pw.report(log)
+    h = json.loads(buf.getvalue())["human_replies"]
+    assert h["attributed_to_a_known_playback"] == 1, h   # only the single-playback row counts
+    assert h["merged_but_stored_as_reply"] == ["2026-12-13T18:03:27-05:00"]

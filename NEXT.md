@@ -16355,6 +16355,42 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+441. [x] A MERGED SESSION CAN STILL BE CLASSIFIED reply_measured - THE RULE IS DOCUMENTED BUT NOT ENFORCED
+   MEASURED 2026-12-13 in the live log, two rows that contradict the lane's own stated rule:
+     2026-12-13T18:03:27-05:00  reply_measured  playbacks_in_session 2  span 6.655  words "I hope you enjoyed this video."
+     2026-12-13T18:10:56-05:00  reply_measured  playbacks_in_session 2  span 6.657  words "the stun looks through."
+   Both carry playbacks_in_session 2. Item 419's rule (and classify()'s own docstring) says a session that covered more
+   than one playback cannot be counted, because a reply heard while two streams play cannot be attributed to either.
+   THE CAUSE IS ORDERING IN classify(): `if reaction_present: return "reply_measured"` is evaluated BEFORE
+   `if playbacks_in_session > 1: return "unmeasurable_rig_audio_joined"`, so any energy in a merged session wins.
+   WHAT "DONE" MEANS.
+     (a) The merge check runs FIRST: a session with playbacks_in_session > 1 is unmeasurable_rig_audio_joined even when
+         audio was detected, and the row keeps the detected energy for audit.
+     (b) Re-classifying the two live rows above with the fixed order yields unmeasurable_rig_audio_joined, without
+         editing them.
+     (c) A single-playback session with detected audio is unaffected (still reply_measured).
+   REFUTE CONDITION. If re-ordering would hide a REAL reply in a merged session rather than merely relabelling a
+     misclassification, the item must instead keep the class and refuse only the COUNT - and say which was chosen.
+   DONE 2026-12-13. THE REFUTE CONDITION FIRED, and it was settled by an existing rule rather than by preference: item
+   357's own test asserts "a measured reply stays measured even if a second stream joined: the reply was actually heard".
+   Re-ordering classify() to bury the energy check under the merge check would have relabelled REAL heard replies as
+   unmeasurable, which is the worse error. So the CLASS stays reply_measured; what was actually broken was the COUNT.
+   WHAT WAS WRONG: two live rows were stored reply_measured with playbacks_in_session 2 - 18:03:27 (span 6.655, words
+   "I hope you enjoyed this video.") and 18:10:56 (span 6.657, words "the stun looks through.") - and nothing in the report
+   refused them. A session covering two playbacks was countable as a human reply.
+   WHAT SHIPPED:
+     (a) `_usable()` now requires playbacks_in_session == 1, so a merged row can never be counted whatever class it
+         carries. A reply heard during two streams cannot be attributed to either, so it is not corpus material.
+     (b) Those contradictions are NAMED, not hidden: the report lists `merged_but_stored_as_reply`. Live read-back this
+         turn: 5 rows - 12:06:28, 18:03:27, 18:10:09, 18:10:56, 18:17:50 - and usable stayed 0.
+     (c) A single-playback session with detected audio is unaffected (still reply_measured and countable once confirmed).
+   THE REVERT IS DOCUMENTED IN THE CODE so the ordering is not "fixed" again by a future agent reading only the merge
+   rule: the comment states that the class is kept because the reply was heard, and that the count is where the refusal
+   lives.
+   Suites: system python3 499 passed; .venv 491 passed, 2 skipped; tests/test_reaction_capture.py +
+   tests/test_play_watcher_report.py 103 passed.
+
+
 440. [x] A SECOND PLAYBACK MERGES INTO THE FIRST SESSION AND DESTROYS BOTH MEASUREMENTS - 66 SESSIONS, 32% OF CANDIDATE SESSIONS
    MEASURED 2026-12-13 from the live log (the day receipt's 121 "could not measure" sessions):
      unmeasurable_rig_audio_joined = 66 sessions: 48 at playbacks_in_session 2, 9 at 4, 6 at 3, and one each at 6, 7, 8.

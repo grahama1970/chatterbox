@@ -418,6 +418,12 @@ def classify(reaction_present: bool, playbacks_in_session: int, invalid_span: bo
     """
     if invalid_span:
         return "unmeasurable_invalid_span"
+    # Item 441 REFUTE CONDITION, settled by item 357's existing rule and test: a merged session KEEPS the class
+    # reply_measured, because the reply really was heard - re-ordering these two checks would hide a real reply, which is
+    # the worse error. What changes is the COUNT: the report refuses a merged row as usable (playbacks_in_session must be
+    # 1) and names it in merged_but_stored_as_reply, so a session covering two playbacks is never counted even though it
+    # is honestly labelled. An earlier draft of item 441 re-ordered these lines; that draft was reverted because it
+    # relabelled a heard reply as unmeasurable, and this comment exists so the ordering is not "fixed" again.
     if reaction_present:
         return "reply_measured"
     if playbacks_in_session > 1:
@@ -1341,6 +1347,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     def _usable(r: dict) -> bool:
         at = str(r.get("at"))
         return (r.get("reply_classification") == "reply_measured"
+                and int(r.get("playbacks_in_session") or 1) == 1   # item 441: a merged session cannot be counted
                 and bool(_turn_of(r)) and _positioned(r)
                 and at not in test_traffic_ats and at not in unknown_ats
                 and at in confirmed_ats)     # item 432: a person must have said they spoke
@@ -1359,6 +1366,14 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         "excluded_as_test_traffic": excluded_test,
         "excluded_as_unknown": excluded_unknown,
         "classified_reply_rows": reply_measured,
+        # Item 441: rows stored as reply_measured while covering MORE than one playback contradict classify()'s own rule.
+        # They are not usable, and they are listed here so the contradiction stays visible until they age out of the
+        # window - dropping them silently would be the same defect in the other direction.
+        "merged_but_stored_as_reply": [
+            str(r.get("at")) for r in rows
+            if r.get("reply_classification") == "reply_measured"
+            and int(r.get("playbacks_in_session") or 1) > 1
+        ],
         "rows_without_provenance": unattributed,
         # Item 432: the presence signal and what it is holding back.
         "presence_signal": {
