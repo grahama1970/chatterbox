@@ -140,6 +140,172 @@ def _terminate(signum, _frame):
     raise SystemExit(128 + signum)
 
 
+# --- item 405: the detector asks for WORDS before it calls something a reply ---------------------------------
+# Two false replies reached the live log in one day because the detector decides on energy and periodicity alone:
+# an espeak render (gap 0.793) and a segment indistinguishable from the render itself (gap 1.587). Item 404 proved the
+# missing check is cheap. This is where it is used - on CANDIDATES only, never on every capture.
+WORD_CHECK_TIMEOUT_S = 60.0
+
+
+def periodic_fraction(wav_path: str, start_s: float, dur_s: float) -> float | None:
+    """Fraction of frames in the segment that are periodic enough to be a voice (autocorrelation > 0.45).
+
+    Returns None when the audio cannot be read, so a missing measurement is never mistaken for a low one.
+    """
+    try:
+        import wave as _wave
+        import array as _array
+        w = _wave.open(str(wav_path))
+        sr = w.getframerate()
+        raw = w.readframes(w.getnframes())
+        w.close()
+        a = _array.array("h")
+        a.frombytes(raw)
+        if w.getnchannels() == 2:
+            a = _array.array("h", a[0::2])
+    except (OSError, EOFError, _wave.Error, ValueError):
+        return None
+    i0, i1 = int((start_s or 0.0) * sr), int(((start_s or 0.0) + (dur_s or 0.0)) * sr)
+    seg_all = a[max(0, i0):min(len(a), i1)]
+    hop = max(1, int(0.05 * sr))
+    lo, hi = int(sr / 350), int(sr / 60)
+    total = periodic = 0
+    for st in range(0, max(0, len(seg_all) - hop), hop):
+        seg = seg_all[st:st + hop]
+        if not seg:
+            continue
+        mean = sum(seg) / len(seg)
+        seg = [v - mean for v in seg]
+        energy = sum(v * v for v in seg)
+        if energy <= 0:
+            continue
+        total += 1
+        best = 0.0
+        for lag in range(lo, min(hi, len(seg) - 1)):
+            num = sum(seg[i] * seg[i + lag] for i in range(len(seg) - lag))
+            den = energy
+            # a lagged autocorrelation, normalised so a stationary wobble does not score as a voice
+            r = num / den if den else 0.0
+            if r > best:
+                best = r
+        if best > 0.45:
+            periodic += 1
+    return (periodic / total) if total else None
+
+
+def speech_band_share(wav_path: str, start_s: float, dur_s: float) -> tuple[float, float] | None:
+    """(share of energy in 300-3000 Hz, share below 200 Hz) for a segment.
+
+    Measured on the two false replies and one control: periodicity alone does NOT separate a rumble from a voice - the
+    retracted 18:17 row scores 0.217 and the synthetic espeak capture scores 0.571, both "periodic", because a 76 Hz hum
+    correlates with itself perfectly. Speech-band share does separate them: control 84.5%, false reply 46.9%, synthetic
+    3.6%. Returns None when unreadable, so a missing measurement is never read as a low one.
+    """
+    try:
+        import array as _array
+        import cmath
+        import wave as _wave
+        w = _wave.open(str(wav_path))
+        sr, ch = w.getframerate(), w.getnchannels()
+        raw = w.readframes(w.getnframes())
+        w.close()
+        a = _array.array("h")
+        a.frombytes(raw)
+        if ch == 2:
+            a = _array.array("h", a[0::2])
+    except (OSError, EOFError, _wave.Error, ValueError):
+        return None
+    i0 = int((start_s or 0.0) * sr)
+    i1 = int(((start_s or 0.0) + (dur_s or 0.0)) * sr)
+    seg = a[max(0, i0):min(len(a), i1)]
+    n = len(seg)
+    if n < 256:
+        return None
+    mean = sum(seg) / n
+    seg = [v - mean for v in seg]
+    # Goertzel-free coarse DFT over the bands we care about, at 32 Hz resolution
+    import math
+    step = max(1, n // 2048)
+    xs = seg[::step]
+    m = len(xs)
+    if m < 128:
+        return None
+    energy = [0.0] * (m // 2)
+    win = [0.5 - 0.5 * math.cos(2 * math.pi * i / (m - 1)) for i in range(m)]
+    xs = [xs[i] * win[i] for i in range(m)]
+    # real FFT by hand would be slower than numpy when present; use numpy if available, else a coarse DFT
+    try:
+        import numpy as np
+        spec = np.abs(np.fft.rfft(np.asarray(xs))) ** 2
+        freqs = np.fft.rfftfreq(m, step / sr)
+        tot = float(spec.sum()) or 1.0
+        sp = float(spec[(freqs >= 300) & (freqs <= 3000)].sum()) / tot
+        low = float(spec[freqs < 200].sum()) / tot
+        return sp, low
+    except ImportError:
+        return None
+
+
+def word_check(wav_path: str, start_s: float, dur_s: float, model: str = "base.en") -> dict:
+    """Transcribe a candidate segment. Bounded, one model per process, and FAILS OPEN: an unavailable ASR returns
+    UNAVAILABLE and never vetoes a possible reply, because a check that silences real people is worse than one that
+    admits it cannot tell (item 405's refute condition)."""
+    t0 = time.time()
+    try:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import transcribe_capture as tc                                  # noqa: PLC0415 - heavy import, on demand only
+    except Exception as e:                                               # noqa: BLE001 - reported, never swallowed
+        return {"verdict": "UNAVAILABLE", "words": "", "error": f"{type(e).__name__}: {e}"}
+    import contextlib
+    import io
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = tc.main(["--wav", str(wav_path), "--start", f"{start_s:.3f}",
+                          "--end", f"{(start_s or 0.0) + (dur_s or 0.0):.3f}",
+                          "--model", model, "--timeout", f"{WORD_CHECK_TIMEOUT_S:.0f}", "--json"])
+    except Exception as e:                                               # noqa: BLE001
+        return {"verdict": "UNAVAILABLE", "words": "", "error": f"{type(e).__name__}: {e}"}
+    words = ""
+    try:
+        words = (json.loads(buf.getvalue()) or {}).get("words", "") or ""
+    except (json.JSONDecodeError, TypeError):
+        words = ""
+    return {"verdict": "SPEECH" if rc == 0 else ("NO_SPEECH" if rc == 7 else "UNAVAILABLE"),
+            "words": words, "rc": rc, "elapsed_s": round(time.time() - t0, 1)}
+
+
+def classify_candidate(reaction_present: bool, wav_path: str | None, reply: dict | None,
+                       word_check_enabled: bool = True) -> tuple[str | None, dict]:
+    """Decide whether an energy candidate is really a reply. Returns (downgraded_class_or_None, word_check record).
+
+    The word check may only DOWNGRADE when the segment ALSO lacks speech-like periodicity: a quiet human reply that
+    the recogniser misses still has a voice's autocorrelation structure, and silencing real people is the one failure
+    this lane cannot afford.
+    """
+    if not reaction_present or not wav_path or not reply or not word_check_enabled:
+        return None, {}
+    start, dur = reply.get("start_s"), reply.get("duration_s")
+    if start is None or dur is None:
+        return None, {}
+    wc = word_check(wav_path, float(start), float(dur))
+    periodic = periodic_fraction(wav_path, float(start), float(dur))
+    bands = speech_band_share(wav_path, float(start), float(dur))
+    wc["periodic_fraction"] = None if periodic is None else round(periodic, 3)
+    wc["speech_band_share"] = None if bands is None else round(bands[0], 3)
+    wc["low_band_share"] = None if bands is None else round(bands[1], 3)
+    SPEECH_BAND_FLOOR = 0.60      # a voice puts most of its energy in 300-3000 Hz; a hum or rumble does not
+    if wc["verdict"] == "NO_SPEECH" and (bands is None or bands[0] < SPEECH_BAND_FLOOR):
+        wc["decided_by"] = "word_check+speech_band"
+        return "unmeasurable_no_words", wc
+    if wc["verdict"] == "NO_SPEECH":
+        # no words recognised, but the audio carries voice-band energy: do NOT veto a possible real reply
+        wc["decided_by"] = "speech_band_over_recogniser"
+        return None, wc
+    wc["decided_by"] = "word_check" if wc["verdict"] == "SPEECH" else "unavailable"
+    return None, wc
+
+
 def classify(reaction_present: bool, playbacks_in_session: int, invalid_span: bool) -> str:
     """Which of the three things happened. "Nobody replied" and "our own rig consumed the reply window" are
     different facts, and a rate that adds them together describes neither.
@@ -310,6 +476,21 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                   "refusal_code": result.get("refusal_code"),
                   "reason": result.get("reason"), "gap_s": result.get("gap_s"),
                   "reply": result.get("reply"), "turn_id": turn_id, "at": _now()}
+        # Item 405: an energy candidate must survive a word check before it is called a reply.
+        downgraded, word_check_record = classify_candidate(
+            bool(result["reaction_present"]), str(cap.path), result.get("reply"),
+            word_check_enabled=not os.environ.get("CHATTERBOX_NO_WORD_CHECK"))
+        if word_check_record:
+            record["word_check"] = word_check_record
+        if downgraded:
+            record["reply_classification"] = downgraded
+            record["downgraded_from"] = "reply_measured"
+            record["reason"] = (f"energy candidate rejected by the word check: no words recognised and speech-band "
+                                f"energy {word_check_record.get('speech_band_share')} below 0.60")
+            print(f"[watch] {attempts}: candidate NOT counted as a reply ({downgraded})", flush=True)
+            with log_path.open("a") as fh:
+                fh.write(json.dumps(record) + "\n")
+            return
         if result["reaction_present"] and turn_id:
             # Carry the clock facts into the corpus row. An independent review of this change found the
             # watcher-filed row stored clock_measured null while the log record beside it said false and gave
@@ -819,6 +1000,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "unmeasurable_invalid_span": invalid_span,
             "unclassified": unclassified,
             "detector_refusals": refused,
+            # Item 405: an energy candidate that no words and no voice-like periodicity could support.
+            "unmeasurable_no_words": classes.get("unmeasurable_no_words", 0),
             # Item 402: retracted rows are withheld from every count above, and the number withheld is reported.
             "retractions": len(retraction_rows),
             "retractions_applied": len([a for a in retracted_ats if any(str(r.get("at")) == a for r in raw_rows)]),

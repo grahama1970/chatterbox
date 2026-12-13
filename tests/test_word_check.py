@@ -1,0 +1,92 @@
+"""Item 405: an energy candidate must survive a word check before it is called a reply - without silencing real people."""
+from __future__ import annotations
+
+import array
+import math
+import pathlib
+import sys
+import wave
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import play_watcher as pw  # noqa: E402
+
+
+def _wav(path: pathlib.Path, samples: list[int], sr: int = 16000) -> pathlib.Path:
+    w = wave.open(str(path), "wb")
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+    w.writeframes(array.array("h", samples).tobytes()); w.close()
+    return path
+
+
+def _tone(n: int, freq: float, amp: int = 9000, sr: int = 16000) -> list[int]:
+    return [int(amp * math.sin(2 * math.pi * freq * i / sr)) for i in range(n)]
+
+
+def test_a_voice_band_tone_keeps_its_energy_in_the_speech_band(tmp_path):
+    p = _wav(tmp_path / "voice.wav", _tone(16000, 440.0))
+    share = pw.speech_band_share(str(p), 0.0, 1.0)
+    assert share is not None
+    assert share[0] > 0.60, share          # a 440 Hz tone is speech-band energy
+    assert share[1] < 0.10, share
+
+
+def test_a_hum_is_not_voice_band_energy(tmp_path):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    share = pw.speech_band_share(str(p), 0.0, 1.0)
+    assert share is not None
+    assert share[0] < 0.10, share
+    assert share[1] > 0.80, share          # exactly the 76 Hz rumble that fooled the detector
+
+
+def test_a_hum_is_periodic_which_is_why_periodicity_cannot_be_the_gate(tmp_path):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    frac = pw.periodic_fraction(str(p), 0.0, 1.0)
+    assert frac is not None and frac > 0.9, frac   # a hum correlates with itself; this measures why the gate moved
+
+
+def _stub(monkeypatch, verdict):
+    monkeypatch.setattr(pw, "word_check", lambda *a, **k: {"verdict": verdict, "words": ""})
+
+
+def test_no_words_plus_no_speech_band_is_downgraded(tmp_path, monkeypatch):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    _stub(monkeypatch, "NO_SPEECH")
+    cls, wc = pw.classify_candidate(True, str(p), {"start_s": 0.0, "duration_s": 1.0})
+    assert cls == "unmeasurable_no_words", (cls, wc)
+    assert wc["decided_by"] == "word_check+speech_band", wc
+
+
+def test_no_words_but_voice_band_energy_does_not_veto_a_possible_reply(tmp_path, monkeypatch):
+    """The refute condition: a quiet human reply the recogniser misses still carries voice-band energy, so it must
+    survive. A veto that silences real people is worse than a detector that admits it cannot tell."""
+    p = _wav(tmp_path / "voice.wav", _tone(16000, 440.0))
+    _stub(monkeypatch, "NO_SPEECH")
+    cls, wc = pw.classify_candidate(True, str(p), {"start_s": 0.0, "duration_s": 1.0})
+    assert cls is None, (cls, wc)
+    assert wc["decided_by"] == "speech_band_over_recogniser", wc
+
+
+def test_an_unavailable_recogniser_fails_open(tmp_path, monkeypatch):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    _stub(monkeypatch, "UNAVAILABLE")
+    cls, wc = pw.classify_candidate(True, str(p), {"start_s": 0.0, "duration_s": 1.0})
+    assert cls is None, (cls, wc)          # never drop a possible reply because ASR is missing
+    assert wc["decided_by"] == "unavailable"
+
+
+def test_words_recognised_keep_the_reply(tmp_path, monkeypatch):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    _stub(monkeypatch, "SPEECH")
+    cls, wc = pw.classify_candidate(True, str(p), {"start_s": 0.0, "duration_s": 1.0})
+    assert cls is None, (cls, wc)
+    assert wc["decided_by"] == "word_check"
+
+
+def test_the_check_can_be_disabled_and_skips_non_candidates(tmp_path):
+    p = _wav(tmp_path / "hum.wav", _tone(16000, 70.0))
+    assert pw.classify_candidate(True, str(p), {"start_s": 0.0, "duration_s": 1.0},
+                                 word_check_enabled=False) == (None, {})
+    assert pw.classify_candidate(False, str(p), {"start_s": 0.0, "duration_s": 1.0}) == (None, {})
+    assert pw.classify_candidate(True, str(p), None) == (None, {})

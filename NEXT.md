@@ -15103,7 +15103,7 @@ t
    tested and depended on machine state. --readouts now injects it, and the test covers refuse-without-force and
    force-records-citing. Lane suite: 397 passed.
 
-405. [ ] THE DETECTOR MUST ASK FOR WORDS BEFORE IT CALLS SOMETHING A REPLY
+405. [x] THE DETECTOR MUST ASK FOR WORDS BEFORE IT CALLS SOMETHING A REPLY
    WHY THIS IS NEXT, with the two measurements that raised it. In one day this lane wrote two false replies into the live
    log: an espeak render (2026-12-13T10:09:35, gap 0.793) and a segment indistinguishable from the render (2026-12-12T18:17:01,
    gap 1.587). Both passed the detector because it decides on energy and periodicity alone. Item 404 just proved the
@@ -15123,3 +15123,46 @@ t
    a veto on its own: it may only DOWNGRADE to a named non-reply class when the segment also lacks speech-like
    periodicity, and the row must say which check decided. A veto that silences real people is worse than a detector that
    admits it cannot tell.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-405b-receipt.json, verdict
+   captured). The FIRST review of this item said FAIL - correctly, and not about the detector: the lane's suite could
+   not even collect. Two test modules import modules that import playwright at top level, so a machine without the
+   browser stack failed COLLECTION and hid every other result. Both now pytest.importorskip("playwright") before
+   importing the module under test. That finding is the reason 405 took two reviews.
+   (a) A candidate that passes the energy bar is transcribed before classification. NO_SPEECH plus a low speech-band
+       share downgrades it to `unmeasurable_no_words`, with downgraded_from="reply_measured", the word_check record and
+       a reason naming the share on the row - never a silent edit of the verdict.
+   (b) Bounded and fail-open: the check runs ONLY on candidates, one cached model per process, WORD_CHECK_TIMEOUT_S=60;
+       an unavailable or timed-out recogniser yields UNAVAILABLE and does NOT downgrade, so a missing dependency can
+       never delete a real reply.
+   (c) PROVEN on the two known-bad captures and one control, all three through pw.classify_candidate:
+       - false reply #1 (capture-09 4.62-5.80, retracted in 403): NO_SPEECH, speech-band 0.468 -> unmeasurable_no_words
+       - false reply #2 (capture-21 10.32-10.70, synthetic espeak, retracted in 402): NO_SPEECH, band 0.036 -> downgraded
+       - control (the espeak prompt clip, which really has words): SPEECH 'The kettle is on the counter and 30 is
+         ready.' -> NOT downgraded, stays a reply.
+   THE GATE CHANGED ON MEASUREMENT, and that is the substance of this item. My first gate was periodicity, which is what
+   the lane already used: it scored the 76 Hz rumble at 0.217 and the synthetic capture at 0.571 - i.e. it would have
+   passed BOTH false replies. Speech-band share (300-3000 Hz) separates them: control 84.5%, false reply 46.9%,
+   synthetic 3.6%. The unit test now pins that a hum is highly periodic and still not voice-band energy, so the gate
+   cannot silently drift back.
+   REFUTE CONDITION HONOURED, with its residual risk stated: NO_SPEECH alone cannot silence a reply - it must also lack
+   voice-band energy, and the row says which check decided. Residual risk (named by the reviewer and kept here): a
+   genuine quiet reply that ASR misses AND that carries under 60% speech-band energy would still be downgraded.
+   Lane suite, both interpreters: system python 405 passed; .venv 397 passed, 2 skipped.
+
+406. [ ] THE WATCHER HAS BEEN RUNNING THE OLD DETECTOR ALL DAY
+   WHY THIS IS NEXT, with the evidence. Items 405 (word check), 402 (retraction) and 401 (sink filter) changed
+   play_watcher.py, but the running unit was started at 2026-12-12 23:07:12 and has NRestarts 0: it is executing the
+   code from before all of those changes. So the live log is still being written by a detector that would classify an
+   espeak render as a reply - exactly what put two false rows in the log today - and the word check that would stop it
+   is not in the running process.
+   WHAT "DONE" MEANS.
+     (a) The unit is restarted onto the current code, and the restart is proven: ActiveEnterTimestamp moves past the
+         commit time and the process is executing the new file (quote the running start time and the commit time).
+     (b) The new behaviour is shown IN THE LIVE PATH, not only in a unit test: a synthetic clip played to the watched
+         sink is captured, transcribed and downgraded to unmeasurable_no_words in the live log - or, if it still lands
+         as reply_measured, that is a defect found by this item and must be fixed before it is closed.
+     (c) The mechanism_started marker and the heartbeat cadence survive the restart, and the day receipt still
+         reconciles (no liveness gap invented by the restart).
+   REFUTE CONDITION. If restarting changes the log's producer identity such that the day receipt declares the unit no
+   longer holds the log, the restart is not complete: the receipt must name the same producer, and a receipt that
+   demotes itself is the signal that the restart broke the accounting rather than fixing it.

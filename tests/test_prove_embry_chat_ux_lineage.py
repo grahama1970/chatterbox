@@ -1,5 +1,11 @@
 from pathlib import Path
 
+import pytest
+
+# The module under test imports playwright at top level. Without this guard a missing browser
+# stack fails COLLECTION, which hides every other result in the suite (item 405 review finding).
+pytest.importorskip("playwright")
+
 from scripts.prove_embry_chat_ux_lineage import build_receipt
 
 
