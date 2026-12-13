@@ -302,3 +302,43 @@ def test_the_reported_capture_peak_matches_an_independent_decode():
     reported = rej["capture_peak"]
     assert reported > 0.0, rej
     assert 0.5 * loudest <= reported <= 1.5 * loudest, (reported, loudest)
+
+
+def test_a_refusal_states_the_bar_and_how_it_was_derived():
+    """Item 389: the verdict must be reproducible from the file plus the message, not by re-deriving the threshold."""
+    reason = rc._refusal_reason([_rej()], 0.02256, 4.0, 2.01, threshold=0.003, floor=0.00049, floor_mult=4)
+    assert "threshold 0.00300" in reason, reason
+    assert "floor 0.00049" in reason and "x 4" in reason, reason
+    assert "ABS_FLOOR" in reason, reason
+    assert "NOT reproducible" not in reason, reason
+
+
+def test_a_bar_that_cannot_be_reproduced_says_so():
+    """The refute condition: a number that invites a check it cannot survive is worse than no number."""
+    silent = rc._refusal_reason([_rej()], 0.02256, 4.0, 2.01)
+    assert "NOT reproducible" in silent, silent
+    # operands that do not produce the stated threshold are called out rather than printed as if checkable
+    wrong = rc._refusal_reason([_rej()], 0.02256, 4.0, 2.01, threshold=0.5, floor=0.00049, floor_mult=4)
+    assert "DOES NOT MATCH" in wrong, wrong
+
+
+def test_the_stated_threshold_is_reproducible_from_the_capture():
+    """End-to-end on the real capture when this host has it: recompute floor and threshold from the wav's own frame
+    levels and compare with what the detector states."""
+    import math, struct, wave
+    cap = Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/watch-20261212T230638/capture-01.wav")
+    if not cap.exists():
+        import pytest
+        pytest.skip("the 2026-12-12 23:06 capture is not on this host")
+    out = rc.detect(cap, 2.01, 4.0, 0.30, 4.0, None, 0.0)
+    w = wave.open(str(cap))
+    n, sr = w.getnframes(), w.getframerate()
+    frames = struct.unpack("<%dh" % n, w.readframes(n))
+    frame = max(1, sr * rc.FRAME_MS // 1000)
+    levels = [math.sqrt(sum(v * v for v in frames[i * frame:(i + 1) * frame]) / frame) / 32768.0
+              for i in range(n // frame)]
+    ordered = sorted(levels)
+    floor = ordered[max(0, int(len(ordered) * 0.10))]
+    assert abs(floor - out["noise_floor"]) < 1e-4, (floor, out["noise_floor"])
+    assert abs(max(floor * 4, rc.ABS_FLOOR_RMS) - out["threshold"]) < 1e-4, (floor, out["threshold"])
+    assert "threshold" in out["reason"] and "floor" in out["reason"], out["reason"]

@@ -186,7 +186,9 @@ def reply_below_gate(out: dict) -> bool:
 
 
 def _refusal_reason(decay_rejections: list[dict], capture_peak: float,
-                    max_gap_s: float, playback_end_s: float) -> str:
+                    max_gap_s: float, playback_end_s: float,
+                    threshold: float | None = None, floor: float | None = None,
+                    floor_mult: float | None = None) -> str:
     """Item 388: name the level that was measured, in the unit it was measured in.
 
     _rms() returns 0..1, so these values are printed as-is. They used to be divided by 32768 a second time, which
@@ -196,10 +198,18 @@ def _refusal_reason(decay_rejections: list[dict], capture_peak: float,
     first = decay_rejections[0]
     floor_note = ("; both window and residue are at the noise floor, so the decay comparison is not evidence"
                   if first.get("at_noise_floor") else "")
+    # Item 389: state the bar and how it was derived, so the verdict is reproducible from the file plus this text
+    # instead of having to re-derive the threshold. max(floor * mult, ABS_FLOOR) is printed with every operand.
+    if threshold is None or floor is None or floor_mult is None:
+        bar = "threshold not stated: this verdict is NOT reproducible from the message"
+    else:
+        bar = (f"threshold {threshold:.5f} = max(floor {floor:.5f} x {floor_mult:g}, ABS_FLOOR {ABS_FLOOR_RMS:g})"
+               + ("" if abs(threshold - max(floor * floor_mult, ABS_FLOOR_RMS)) < 1e-9
+                  else " - DOES NOT MATCH the operands above: not reproducible"))
     return (f"candidate rejected ({len(decay_rejections)} candidate(s); first at {first['at_s']:.2f}s; "
             f"CAPTURE peak {capture_peak:.4f}; candidate WINDOW peak {first['window_peak']:.5f} vs residue "
-            f"{first['residue']:.5f}{floor_note}) - no turn followed within {max_gap_s:.2f}s of playback end "
-            f"{playback_end_s:.2f}s. A reply quieter than the render cannot be timed here.")
+            f"{first['residue']:.5f}{floor_note}; {bar}) - no turn followed within {max_gap_s:.2f}s of playback "
+            f"end {playback_end_s:.2f}s. A reply quieter than the render cannot be timed here.")
 
 
 def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_reply_s: float,
@@ -320,9 +330,12 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                     # cannot fire in a chain run. A code that cannot fire implies a check that does not exist, so
                     # the refusal is reported as no_voiced_run and decay_rejected carries the measurement.
                     "refusal_code": "no_voiced_run",
-                    "reason": _refusal_reason(decay_rejections, capture_peak, max_gap_s, playback_end_s),
+                    "reason": _refusal_reason(decay_rejections, capture_peak, max_gap_s, playback_end_s,
+                                              threshold=threshold, floor=floor, floor_mult=floor_mult),
                     "capture": str(capture), "playback_end_s": playback_end_s,
                     "threshold": round(threshold, 5), "noise_floor": round(floor, 5),
+                "threshold_derivation": {"floor_mult": floor_mult, "abs_floor_rms": ABS_FLOOR_RMS,
+                                         "recomputed": round(max(floor * floor_mult, ABS_FLOOR_RMS), 5)},
                     "decay_rejected": decay_rejections,
                     "gap_uncertainty": "unmeasured: candidates were indistinguishable from render decay"}
         return {"reaction_present": False,

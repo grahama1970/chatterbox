@@ -14570,7 +14570,7 @@ t
    cannot dominate it and make a silent capture read as active.
    Lane suite: 369 passed.
 
-389. [ ] THE REFUSAL'S THRESHOLD MUST BE REPRODUCIBLE FROM THE FILE
+389. [x] THE REFUSAL'S THRESHOLD MUST BE REPRODUCIBLE FROM THE FILE
    WHY THIS IS NEXT. Item 388 made the refusal quote the levels it measured, but the refusal still does not say
    WHICH threshold judged them, even though detect() computes one from the capture's own noise floor
    (`threshold = max(floor * floor_mult, ABS_FLOOR_RMS)`). A reader cannot check the verdict without re-deriving that
@@ -14585,3 +14585,30 @@ t
    REFUTE CONDITION. If the threshold cannot be reproduced from the stated numbers (e.g. it also depends on state
    the message omits), the refusal must say it is not reproducible rather than printing numbers that look checkable -
    a number that invites a check it cannot survive is worse than no number.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-389-receipt.json, verdict captured).
+   (a) The refusal now prints the bar and its derivation:
+       "threshold 0.00300 = max(floor 0.00049 x 4, ABS_FLOOR 0.003)"
+   (b) Reproduced independently from the wav's own frame levels (frame = sr*FRAME_MS//1000, frame RMS, 10th
+       percentile floor): independent floor 0.00049 vs stated 0.00049, independent threshold 0.003 vs stated
+       0.003 - both match to 1e-4, so the verdict is checkable from the file plus the message.
+   (c) Both refusal paths carry it: the decay-rejection branch in the reason text, and the no-voiced-run branch as
+       threshold/noise_floor plus threshold_derivation {floor_mult, abs_floor_rms, recomputed}.
+   Refute condition held: with no operands the message says "threshold not stated: this verdict is NOT reproducible
+   from the message", and with operands that do not produce the stated threshold it says "DOES NOT MATCH the
+   operands above: not reproducible" instead of printing a number as if checkable. Both branches pinned by test.
+   Lane suite: 372 passed.
+
+390. [ ] THE DETECTOR MUST SAY WHY A THRESHOLD WAS THAT HIGH
+   WHY THIS IS NEXT. Item 389 made the bar reproducible, and on the real capture the bar was ABS_FLOOR (0.003)
+   rather than the relative rule (floor 0.00049 x 4 = 0.00196): the absolute floor decided it, not the room. That is
+   invisible in the message - a reader sees a threshold and cannot tell whether the noise floor or the absolute
+   minimum set it, which is exactly what an operator needs to know when a quiet room reports nothing.
+   WHAT "DONE" MEANS.
+     (a) The refusal says WHICH term won: "absolute floor" or "noise floor x multiplier", with both candidate values.
+     (b) When the absolute floor wins, the message states how far below it the measured floor was, so an operator can
+         see whether the room was quiet or the floor is set too high for this rig.
+     (c) Proven on the real capture: the message names the absolute floor as the winner and prints the comparison
+         (0.00196 vs 0.003), and a fixture whose floor is loud enough names the relative term instead.
+   REFUTE CONDITION. If naming the winner cannot be done without also naming the multiplier the caller actually
+   passed (which differs per call site), the message must print the multiplier that was USED, not the default - a
+   bar attributed to the wrong term is worse than an unattributed one.
