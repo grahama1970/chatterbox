@@ -16054,7 +16054,7 @@ t
        recoverable by its own annotation and the row's bytes.
    Suites: system python3 454 passed; .venv 446 passed, 2 skipped; tests/test_day_readout.py 32 passed.
 
-429. [ ] NOBODY HAS CHECKED THAT THE MICROPHONE CAN HEAR A PERSON AT ALL
+429. [HUMAN] NOBODY HAS CHECKED THAT THE MICROPHONE CAN HEAR A PERSON AT ALL
    WHY THIS IS NEXT, and it is the honest read on this lane: everything built since item 388 makes the instrument refuse
    correctly, and the lane's headline is still ZERO human replies. The one action that would change it is a person
    speaking (item 417, [HUMAN]). Before asking for that run again, the cheapest decisive question must be answered: can
@@ -16071,3 +16071,27 @@ t
          attempted only when the answer is yes.
    REFUTE CONDITION. If the quiet and speaking captures do not differ, the item records that the microphone cannot hear a
        person (a rig finding), not a failed test - and item 417 stays blocked on hardware, not on the operator's patience.
+   STATUS MARKER: [HUMAN] - the CODE is done and reviewed; the SPEAKING LEG needs one person for six seconds. Not [x]:
+       the mic has never heard a voice in this lane and the control below says a reply could NOT be measured right now.
+   (a) DONE. scripts/hear_check.py: bounded parec capture (no prompt, no watcher session, writes NO row to the log),
+       reporting capture peak, speech-band share (300-3000 Hz), low-band share (<200 Hz), and one of DEAF / HEARS_VOICE /
+       RUMBLE_ONLY / QUIET, plus the plain line "could a human reply be measured now? YES/NO" and exit 0/1.
+       CALIBRATION WAS A REAL BUG FOUND BY BUILDING IT: the first draft used the word check's 0.60 bar, which would have
+       called a REAL human voice "QUIET" (the lane's own prompt clip measures 0.228-0.305, a synthetic voice clip 0.516,
+       rumble 0.000-0.036). SPEECH_FLOOR is now 0.15 with those measurements cited in the code, and re-scoring gives:
+         prompt.wav (real speech) -> HEARS_VOICE 0.305
+         espeak clip              -> HEARS_VOICE 0.516
+         quiet room control       -> RUMBLE_ONLY 0.000 (low band 1.0)
+   CONTROL RUN, real, this machine, 6 s: verdict RUMBLE_ONLY, capture_peak 0.02985, speech band 0.0, low band 1.0,
+       mic alsa_input.usb-ANKER_Anker_PowerConf..., "could a human reply be measured now? NO".
+       Receipt: /tmp/hear-control.json
+   (b) NOT DONE - needs one person speaking for six seconds:
+         python3 scripts/hear_check.py --seconds 6 --label speaking --out /tmp/hear-speaking.json
+       If speech_band_share rises well above 0.15 the mic hears a voice and item 417 becomes worth attempting; if it stays
+       at 0.0 the finding is that this input cannot hear a person, and 417 is blocked on hardware, not patience.
+   (c) DONE. The output states the operational answer in words, not only in bands.
+   CODE: review openai/gpt-5.6-luna PASS (/tmp/chatterbox-429-receipt.json). Its one finding - could_measure_now was
+       assembled only in main(), leaving the reusable assessor incomplete - is fixed: it now comes from assess() and the
+       test enforces it (`assert r["could_measure_now"] is (r["verdict"] == "QUIET")`), not a conditional that could never
+       fail.
+   Suites: system python3 459 passed; tests/test_hear_check.py 5 passed.
