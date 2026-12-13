@@ -540,8 +540,10 @@ def human_summary(receipt: dict) -> str:
         f"({(receipt.get('human_replies') or {}).get('attributed_to_a_known_playback') or 0} usable, "
         f"{c.get('reply_measured')} rows carry the class) | no_speech {c.get('no_audible_speech')} | "
         f"rig_audio {c.get('unmeasurable_rig_audio_joined')} | unclassified {c.get('unclassified')}",
+        # Item 428(c): the live figure is the LIVE rows' usable count, not the total. Copying the total would report a
+        # test-traffic row as usable in both places, which is the hole the item exists to close.
         (f"  live   : rows {lv.get('rows')} | reply {lv.get('reply_measured')} "
-         f"({(receipt.get('human_replies') or {}).get('attributed_to_a_known_playback') or 0} usable) | no_speech "
+         f"({lv.get('usable_reply', 0)} usable) | no_speech "
          f"{lv.get('no_audible_speech')} | no_words {lv.get('unmeasurable_no_words')} "
          f"({c.get('test_traffic_sessions')} session(s) of operator test traffic excluded)"
          if c.get("test_traffic_sessions") else

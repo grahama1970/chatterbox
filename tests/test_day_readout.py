@@ -600,3 +600,41 @@ def test_the_usable_reply_figure_is_in_the_receipt(tmp_path):
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "day_readout.py").read_text()
     assert '"usable_replies"' in src
     assert "attributed_to_a_known_playback" in src
+
+
+def test_usable_excludes_test_traffic_and_unknown_annotations(tmp_path):
+    """Item 428, the reviewer's finding on 427: attribution alone is not usability. Demonstrated on this scratch log
+    BEFORE the fix: 3 "attributed" replies where only 1 was real - one was operator test traffic, one annotated UNKNOWN."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher
+
+    base = {"schema": "chatterbox.play_watch.v1", "playbacks_in_session": 1, "playback_end_s": 2.6, "gap_s": 0.5,
+            "reply_classification": "reply_measured"}
+    rows = [
+        {**base, "at": "2026-12-13T13:00:00-05:00", "turn_id": "turn-A", "capture": "/tmp/a.wav"},
+        {**base, "at": "2026-12-13T13:01:00-05:00", "turn_id": "turn-B", "capture": "/tmp/b.wav"},
+        {"reply_classification": "annotation", "at": "2026-12-13T13:01:30-05:00",
+         "annotates_at": "2026-12-13T13:01:00-05:00", "verdict": "TEST_TRAFFIC", "test_traffic": True},
+        {**base, "at": "2026-12-13T13:02:00-05:00", "turn_id": "turn-C", "capture": "/tmp/c.wav"},
+        {"reply_classification": "annotation", "at": "2026-12-13T13:02:30-05:00",
+         "annotates_at": "2026-12-13T13:02:00-05:00", "verdict": "UNKNOWN"},
+    ]
+    log = tmp_path / "hole.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    rc = play_watcher.report(log)
+    assert rc == 0
+    # the same figures the CLI prints, computed the same way
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        play_watcher.report(log)
+    d = json.loads(buf.getvalue())
+    h = d["human_replies"]
+    assert h["attributed_to_a_known_playback"] == 1, h      # only turn-A is usable
+    assert h["attributed_before_exclusions"] == 3, h        # the audit figure keeps all three visible
+    assert h["excluded_as_test_traffic"] == 1, h
+    assert h["excluded_as_unknown"] == 1, h
+    assert d["counts"]["live_only"]["usable_reply"] == 1, d["counts"]["live_only"]
+    assert "usable reply" in h["statement"]

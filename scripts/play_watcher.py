@@ -1149,20 +1149,47 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                        if r.get("reply_classification") == "reply_measured"
                        and not (_turn_of(r) and _positioned(r)))
     attributed = reply_measured - unattributed
+    # Item 428 (review finding on 427): attribution alone is not usability. A row can carry a turn and a playback
+    # position and still be something nobody said: it may be marked operator TEST TRAFFIC, or annotated UNKNOWN after an
+    # examination. Counting those as usable publishes a test as a human reply - the exact error this lane has paid for
+    # twice. Demonstrated on a scratch log before this fix: 3 "attributed" replies where only 1 was real.
+    test_traffic_ats = {str(r.get("annotates_at")) for r in annotation_rows
+                        if r.get("test_traffic") and r.get("annotates_at")}
+    unknown_ats = {str(r.get("annotates_at")) for r in annotation_rows
+                   if str(r.get("verdict") or "").upper() == "UNKNOWN" and r.get("annotates_at")}
+
+    def _usable(r: dict) -> bool:
+        at = str(r.get("at"))
+        return (r.get("reply_classification") == "reply_measured"
+                and bool(_turn_of(r)) and _positioned(r)
+                and at not in test_traffic_ats and at not in unknown_ats)
+
+    usable = sum(1 for r in rows if _usable(r))
+    excluded_test = sum(1 for r in rows if r.get("reply_classification") == "reply_measured"
+                        and bool(_turn_of(r)) and _positioned(r) and str(r.get("at")) in test_traffic_ats)
+    excluded_unknown = sum(1 for r in rows if r.get("reply_classification") == "reply_measured"
+                           and bool(_turn_of(r)) and _positioned(r) and str(r.get("at")) in unknown_ats)
     human_replies = {
-        "attributed_to_a_known_playback": attributed,
+        # Item 428: this is now the USABLE count (attributed AND not test traffic AND not annotated UNKNOWN), because it
+        # is the number published as "usable". The raw attribution figure is kept beside it for audit.
+        "attributed_to_a_known_playback": usable,
+        "attributed_before_exclusions": attributed,
+        "excluded_as_test_traffic": excluded_test,
+        "excluded_as_unknown": excluded_unknown,
         "classified_reply_rows": reply_measured,
         "rows_without_provenance": unattributed,
         # Item 408 (review finding): the statement must describe the rule the code ACTUALLY applies. It used to say
         # "no row yet carries both a turn_id and a measured clock" even when the count was nonzero, which described a
         # rule that had been replaced - a stale sentence is the same defect as a stale number.
         "statement": (
-            ("ZERO replies attributed - no reply_measured row carries both a turn and a playback position, so nothing "
-             "can be tied to a specific playback; unattributed rows are reported and refused as corpus material")
-            if not attributed else
-            (f"{attributed} reply/replies attributed to a known playback (turn + playback position in the same "
-             f"capture; the clock is capture-relative, not marker-calibrated)")),
-        "corpus_eligible": attributed,
+            ("ZERO usable replies - no reply_measured row is both attributed (turn + playback position) AND free of a "
+             "test-traffic mark or an UNKNOWN annotation; refused rows stay in the log as audit figures")
+            if not usable else
+            (f"{usable} usable reply/replies (attributed to a known playback, not test traffic, not annotated UNKNOWN; "
+             f"the clock is capture-relative, not marker-calibrated)")
+            + ("" if not (excluded_test or excluded_unknown) else
+               f"; {excluded_test} attributed row(s) excluded as test traffic and {excluded_unknown} as UNKNOWN")),
+        "corpus_eligible": usable,
         "corpus_rule": ("only an attributed row is corpus material: a reply with no turn and no playback position "
                         "cannot be tied to what it answered, so it is reported and refused"),
         "clock_basis": ("capture-relative: the watcher cannot play a marker into a live conversation, so a row's "
@@ -1206,6 +1233,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                                           and str(r.get("at")) not in test_ats]),
                 "unmeasurable_no_words": len([r for r in rows if r.get("reply_classification") == "unmeasurable_no_words"
                                               and str(r.get("at")) not in test_ats]),
+                # Item 428(c): computed from the LIVE rows, not copied from the total, so the two figures can differ.
+                "usable_reply": sum(1 for r in rows if _usable(r) and str(r.get("at")) not in test_ats),
             },
             "retractions_applied": len([a for a in retracted_ats if any(str(r.get("at")) == a for r in raw_rows)]),
         },

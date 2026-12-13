@@ -220,7 +220,9 @@ def test_zero_human_replies_is_stated_as_zero_not_left_blank(tmp_path, capsys):
     stmt = human["statement"].lower()
     assert "zero" in stmt
     assert "turn" in stmt and "playback position" in stmt
-    assert "corpus material" in stmt
+    # item 428 replaced "refused as corpus material" with the stricter, accurate rule; the intent of this assertion is
+    # that refused rows are still accounted for rather than vanishing from the statement.
+    assert "refused rows stay in the log" in stmt, stmt
     assert "measured clock" not in stmt, "the statement must not describe the rule that was replaced"
 
 

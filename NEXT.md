@@ -16016,7 +16016,7 @@ t
        which is why the reviewer could verify them; only the labelling and the published figures changed.
    Suites: system python3 453 passed; .venv 445 passed, 2 skipped; tests/test_day_readout.py 31 passed.
 
-428. [ ] "USABLE" DOES NOT YET EXCLUDE TEST TRAFFIC OR AN UNKNOWN ANNOTATION
+428. [x] "USABLE" DOES NOT YET EXCLUDE TEST TRAFFIC OR AN UNKNOWN ANNOTATION
    WHY THIS IS NEXT. The reviewer of item 427 accepted the change but named a real hole: attribution counts a row as usable
    when it has a known turn and a playback position, WITHOUT checking whether the session is marked test traffic or the row
    is annotated UNKNOWN. Neither reviewed row triggers it (both have no turn), so today's numbers are correct - but the
@@ -16033,3 +16033,41 @@ t
    REFUTE CONDITION. If excluding test traffic from "usable" would hide a real reply that was merely MISTAKEN for test
        traffic, the item must say how that row stays recoverable (the annotation is a log row, not a deletion) rather than
        treating an operator label as permanent truth.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-428-receipt.json, verdict captured) - this is the
+   defect that same reviewer named while passing item 427.
+   (a) THE HOLE WAS DEMONSTRATED BEFORE THE FIX, on a scratch log with three attributed reply_measured rows (known turn +
+       playback position), one marked TEST_TRAFFIC by an annotation and one annotated UNKNOWN: the old code published
+         attributed_to_a_known_playback = 3
+       i.e. it would have published a test as two human replies.
+   (b) AFTER the fix, on the SAME scratch log:
+         attributed_to_a_known_playback (usable) = 1
+         attributed_before_exclusions             = 3      <- audit figure, nothing deleted
+         excluded_as_test_traffic                 = 1
+         excluded_as_unknown                      = 1
+       The excluded rows are still in the log as annotations; only their labelling changed.
+   (c) The live figure is now computed from LIVE rows (counts.live_only.usable_reply) instead of copying the total, and
+       day_readout's live line prints that figure, so a test-traffic row cannot surface as usable in both places.
+   LIVE LOG: usable 0, before_exclusions 0, excluded 0 - consistent with zero attributed rows today, and the statement
+       now reads "ZERO usable replies - no reply_measured row is both attributed (turn + playback position) AND free of a
+       test-traffic mark or an UNKNOWN annotation".
+   REFUTE CONDITION HONOURED: an annotation is a LOG ROW, never a deletion, so a real reply mistaken for test traffic is
+       recoverable by its own annotation and the row's bytes.
+   Suites: system python3 454 passed; .venv 446 passed, 2 skipped; tests/test_day_readout.py 32 passed.
+
+429. [ ] NOBODY HAS CHECKED THAT THE MICROPHONE CAN HEAR A PERSON AT ALL
+   WHY THIS IS NEXT, and it is the honest read on this lane: everything built since item 388 makes the instrument refuse
+   correctly, and the lane's headline is still ZERO human replies. The one action that would change it is a person
+   speaking (item 417, [HUMAN]). Before asking for that run again, the cheapest decisive question must be answered: can
+   the Jabra input actually hear a voice in this room right now, at a level the detector can see? Every "no audible
+   speech" row so far is consistent with a mic that hears nothing, and the lane has never separated "the room was quiet"
+   from "the mic is deaf" by an independent measurement.
+   WHAT "DONE" MEANS.
+     (a) A bounded room-capture probe (a few seconds, own script, no prompt, no watcher session) that reports: capture
+         peak, speech-band share, low-band share, and the same verdict vocabulary the watcher uses.
+     (b) It is run twice: once with the room quiet (the control) and once while a person speaks - the operator - and the
+         two reports differ in speech-band share by a stated margin, proving the mic hears a voice rather than only
+         rumble.
+     (c) The probe's output states plainly whether a human reply COULD be measured right now, so the next human run is
+         attempted only when the answer is yes.
+   REFUTE CONDITION. If the quiet and speaking captures do not differ, the item records that the microphone cannot hear a
+       person (a rig finding), not a failed test - and item 417 stays blocked on hardware, not on the operator's patience.
