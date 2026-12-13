@@ -363,13 +363,38 @@ def classify_candidate(reaction_present: bool, wav_path: str | None, reply: dict
     wc["periodic_fraction"] = None if periodic is None else round(periodic, 3)
     wc["speech_band_share"] = None if bands is None else round(bands[0], 3)
     wc["low_band_share"] = None if bands is None else round(bands[1], 3)
-    SPEECH_BAND_FLOOR = 0.60      # a voice puts most of its energy in 300-3000 Hz; a hum or rumble does not
+    # Item 437, MEASURED - and the answer is that this safeguard CANNOT work, so it stays conservative.
+    # The branch below is "no words recognised, but the audio carries voice-band energy: do NOT veto a possible real
+    # reply". Two questions had to be settled by measurement, and the first attempt at both was wrong:
+    #   1. Does real speech reach the floor? The old value was 0.60. Measured over reply-sized windows (0.32-1.90 s), the
+    #      stored prompt clip and the espeak probe score 0.502-0.904: real speech DIPS BELOW 0.60 for long reply windows
+    #      (1.80 s -> 0.502-0.554). So the protection is unreachable exactly for the longest replies.
+    #   2. Can a lower floor separate rumble from speech? NO. Measured on the row's own stored start/duration across every
+    #      capture segment in the log, the capture population reaches 0.582 (row 11:20:51) and 0.520 (row 13:11:23) while
+    #      real speech bottoms out at 0.502 - THE POPULATIONS OVERLAP, margin -0.080. A floor of 0.30 was tried and
+    #      withdrawn in the same session because it lets the 0.520 and 0.582 rumble rows through as possible replies.
+    # A note that appeared earlier in item 437 quoted 0.23 for real speech: that was an artifact of passing an END time
+    # where speech_band_share takes a DURATION (2.6 s instead of the segment's 0.3-1.2 s), which is why the numbers moved
+    # when the call was corrected. The figures above are from the corrected call.
+    # CONSEQUENCE, accepted deliberately: this branch stays effectively unreachable for real speech, which is the
+    # FAIL-CLOSED direction - a reply the recogniser misses is reported as unmeasurable_no_words rather than risk
+    # publishing rumble as a human reply. The presence confirmation (item 432) is what actually protects a real reply, and
+    # the row always records the band share, the floor and which branch decided (item 437(c)).
+    SPEECH_BAND_FLOOR = 0.60      # conservative on purpose: a lower floor admits measured rumble (0.582) as speech
     if wc["verdict"] == "NO_SPEECH" and (bands is None or bands[0] < SPEECH_BAND_FLOOR):
         wc["decided_by"] = "word_check+speech_band"
+        # item 437(c): the row must show the value and the floor, so a reader can see why it was binned
+        wc["band_floor"] = SPEECH_BAND_FLOOR
+        wc["why"] = (f"the recogniser found no words AND the speech-band share "
+                     f"{'is unreadable' if bands is None else round(bands[0], 3)} is below the measured floor "
+                     f"{SPEECH_BAND_FLOOR}")
         return "unmeasurable_no_words", wc
     if wc["verdict"] == "NO_SPEECH":
         # no words recognised, but the audio carries voice-band energy: do NOT veto a possible real reply
         wc["decided_by"] = "speech_band_over_recogniser"
+        wc["band_floor"] = SPEECH_BAND_FLOOR
+        wc["why"] = (f"the recogniser found no words but the speech-band share {round(bands[0], 3)} is at or above the "
+                     f"measured floor {SPEECH_BAND_FLOOR}: a possible real reply is NOT vetoed")
         return None, wc
     wc["decided_by"] = "word_check" if wc["verdict"] == "SPEECH" else "unavailable"
     if bleed_end_s is not None:

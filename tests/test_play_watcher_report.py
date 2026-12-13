@@ -749,3 +749,55 @@ def test_the_withdrawn_veto_is_documented_with_the_number_that_killed_it():
     assert "0.551" in src, "the measurement that made the veto unusable must be quoted"
     assert "refute condition" in src.lower()
     assert "no veto" in src.lower()
+
+
+# --- item 437: the speech-band safeguard, measured rather than tuned ------------------------------------------------
+
+def _pw():
+    import sys, pathlib as _p
+    sys.path.insert(0, str(_p.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher
+    return play_watcher
+
+
+def _asr_misses(pw):
+    import unittest.mock as m
+    return m.patch.object(pw, "word_check", lambda *a, **k: {"verdict": "NO_SPEECH", "words": ""})
+
+
+PROMPT = str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "assets" / "prompt.wav")
+
+
+def test_a_short_real_speech_window_is_not_vetoed_when_the_recogniser_misses():
+    """Item 437: the safety net must work for a real reply at the reply lengths that occur. A 1.18 s window of the stored
+    prompt clip measures band 0.842, above the 0.60 floor, so an ASR miss must NOT bin it."""
+    pw = _pw()
+    with _asr_misses(pw):
+        cls, wc = pw.classify_candidate(True, PROMPT, {"start_s": 0.0, "duration_s": 1.18}, True)
+    assert cls is None, (cls, wc)
+    assert wc["decided_by"] == "speech_band_over_recogniser"
+    assert wc["band_floor"] == 0.60
+    assert wc["speech_band_share"] >= 0.60
+
+
+def test_a_long_real_speech_window_is_binned_and_the_row_says_why():
+    """The measured limitation, locked so it cannot be forgotten: at 1.88 s real speech scores 0.568, under the floor, and
+    is binned as unmeasurable_no_words. That is the FAIL-CLOSED direction - the alternative was measured worse (a 0.30
+    floor admits the 0.582 and 0.520 rumble rows as possible replies)."""
+    pw = _pw()
+    with _asr_misses(pw):
+        cls, wc = pw.classify_candidate(True, PROMPT, {"start_s": 0.2, "duration_s": 1.88}, True)
+    assert cls == "unmeasurable_no_words", (cls, wc)
+    assert wc["band_floor"] == 0.60
+    assert "below the measured floor" in wc["why"]
+    assert str(wc["speech_band_share"]) in wc["why"]
+
+
+def test_the_withdrawn_lower_floor_is_documented_with_the_numbers_that_killed_it():
+    """A future agent will otherwise 'fix' the unreachable branch by lowering the floor. The two rumble values that make
+    that unsafe must be in the code, next to the constant."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "0.582" in src, "the highest measured rumble band share must be quoted"
+    assert "0.502" in src, "the lowest measured real-speech band share must be quoted"
+    assert "POPULATIONS OVERLAP" in src
+    assert "SPEECH_BAND_FLOOR = 0.60" in src

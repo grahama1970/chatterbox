@@ -16328,6 +16328,37 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+437. [x] THE SPEECH-BAND SAFEGUARD CANNOT SEPARATE A VOICE FROM RUMBLE - CLOSED AS A MEASURED NEGATIVE RESULT, AND THE FLOOR STAYS CONSERVATIVE
+   CORRECTION FIRST, because this item was opened on a number of MINE that was wrong: it claimed real speech measures 0.23
+   (and that the highest rumble row measures 0.144). Both came from calling speech_band_share(path, start, DURATION) with
+   an END time in the duration slot on the full 2.6 s clip. Measured with the call done correctly (third argument = the
+   segment's own duration, 0.32-1.90 s), the real figures are different and they change the conclusion.
+   MEASUREMENTS, all reproduced in this session (.venv, recogniser available):
+     real speech, stored prompt clip + espeak probe, reply-sized windows:  0.502 - 0.904
+       above 0.60 up to ~1.6 s; 1.80 s -> 0.502-0.554; 1.88 s -> 0.506-0.605
+     every capture/rumble segment in the live log, on each row's own stored start+duration:
+       0.582 (11:20:51), 0.520 (13:11:23), 0.468, 0.329, 0.322, 0.275, ... , 0.036
+   THE TWO POPULATIONS OVERLAP: rumble reaches 0.582, real speech falls to 0.502 - margin -0.080. No band floor separates
+   them, so the branch ("no words recognised but voice-band energy is present, do NOT veto a possible real reply") cannot
+   be made both reachable and safe.
+   WHAT WAS TRIED AND WITHDRAWN IN THE SAME SESSION: a floor of 0.30. It admits the 0.520 and 0.582 rumble rows as possible
+   replies, which is the exact failure item 431 already paid for. SPEECH_BAND_FLOOR stays 0.60.
+   WHAT SHIPPED:
+     (a) The floor is unchanged; the accepted consequence is recorded rather than hidden: a real reply the recogniser misses
+         at 1.80-1.88 s IS binned as unmeasurable_no_words. That is the fail-closed direction - losing a possible long/quiet
+         reply beats publishing rumble as a human reply, and item 432's presence confirmation is the protection that does
+         not depend on audio features at all.
+     (b) Verified both ways with the recogniser forced to miss: short real speech (1.18 s, band 0.842) is KEPT
+         (decided_by speech_band_over_recogniser); long real speech (1.88 s, band 0.568) is BINNED; the 0.582 and 0.322
+         rumble rows are BINNED.
+     (c) Every row now records band_floor and a `why` naming the measured band share and the floor that decided it, so a
+         reader can see why a segment was kept or binned.
+     (d) The code comment quotes 0.582 and 0.502, states "POPULATIONS OVERLAP", records the withdrawn 0.30 and names the
+         author's end-vs-duration error - so the next agent cannot re-derive 0.23 and lower the floor "to fix" this.
+   REVIEW: openai/gpt-5.6-luna FAIL on documentation only (findings 1 and 2 PASS) - item 437 still carried the superseded
+   0.23/0.144 numbers and an unmet DONE requirement; this rewrite is that correction.
+   Suites: system python3 488 passed; .venv 480 passed, 2 skipped; tests/test_play_watcher_report.py 46 passed.
+
 436. [x] THE CAPTURE PATH IS A LIVE MICROPHONE, NOT A DEAD OR MUTED DEVICE - MEASURED
    WHY THIS ITEM EXISTED: attempt #1 of the human run (435) measured nothing, and "nobody spoke" and "the mic never
    delivers signal" would look identical in the log. Before asking for another attempt, that had to be ruled out - it
