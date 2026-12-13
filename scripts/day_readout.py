@@ -450,6 +450,9 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "rates_withheld": (None if sound["ok"] else
                            "withheld: this receipt is unsound, so no rate may be quoted from it"),
         "human_replies": report.get("human_replies"),
+        # Item 427: the one number a reader should take away about replies. Rows can CARRY reply_measured while being
+        # retracted, annotated UNKNOWN, or produced by a merged session; only an attributed row is usable corpus.
+        "usable_replies": ((report.get("human_replies") or {}).get("attributed_to_a_known_playback") or 0),
         # Item 411: the live-only figures travel WITH the totals, so neither can be mistaken for the other.
         "live_only": report.get("counts", {}).get("live_only"),
         "test_traffic_sessions": report.get("counts", {}).get("test_traffic_sessions"),
@@ -530,9 +533,15 @@ def human_summary(receipt: dict) -> str:
                    f"  measurable: UNKNOWN - {m.get('why')}")(receipt.get("measurability") or {}),
         f"  counts : rows {c.get('rows')} | playbacks {c.get('playbacks_observed')} | "
         f"refused_by_rig {c.get('refused_attempts')} | "
-        f"reply_measured {c.get('reply_measured')} | no_speech {c.get('no_audible_speech')} | "
+        # Item 427: a bare "reply_measured 2" is what let this lane's published status say two replies while its own
+        # headline said zero. The number now carries how many of those rows are USABLE (attributed to a known playback),
+        # so the count can never again be read as "two people replied".
+        f"reply_measured {c.get('reply_measured')} "
+        f"({(receipt.get('human_replies') or {}).get('attributed_to_a_known_playback') or 0} usable, "
+        f"{c.get('reply_measured')} rows carry the class) | no_speech {c.get('no_audible_speech')} | "
         f"rig_audio {c.get('unmeasurable_rig_audio_joined')} | unclassified {c.get('unclassified')}",
-        (f"  live   : rows {lv.get('rows')} | reply {lv.get('reply_measured')} | no_speech "
+        (f"  live   : rows {lv.get('rows')} | reply {lv.get('reply_measured')} "
+         f"({(receipt.get('human_replies') or {}).get('attributed_to_a_known_playback') or 0} usable) | no_speech "
          f"{lv.get('no_audible_speech')} | no_words {lv.get('unmeasurable_no_words')} "
          f"({c.get('test_traffic_sessions')} session(s) of operator test traffic excluded)"
          if c.get("test_traffic_sessions") else

@@ -15977,7 +15977,7 @@ t
        those fields. This file is outside the repo, so it is not part of the commit.
    Suites unchanged by this item (measurement + one prompt edit): system python3 451 passed; .venv 443 passed, 2 skipped.
 
-427. [ ] THE RECEIPT SAYS reply_measured 2 WHILE THE LANE SAYS ZERO
+427. [x] THE RECEIPT SAYS reply_measured 2 WHILE THE LANE SAYS ZERO
    WHY THIS IS NEXT, straight out of the receipt item 426 published. It reads:
        counts.reply_measured 2
        replies: attributed 0 | classified 2 | without provenance 2
@@ -15997,3 +15997,39 @@ t
    REFUTE CONDITION. If a retracted/UNKNOWN row must remain counted for audit purposes, the item keeps it visible as an
        audit figure and says so explicitly - it must not delete history to make the headline read zero, because hiding a
        row is how the earlier false reply became invisible in the first place.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-427-receipt.json, verdict captured), with one
+   NEW defect noted for the next item.
+   (a) THE TWO ROWS, named from the log rather than memory:
+         - 2026-12-13T10:44:56 reply_measured, playbacks 1, turn_id null. Annotated HUMAN_REPLY at 11:03:35, but with NO
+           turn id it is unattributed and refused as corpus material.
+         - 2026-12-13T12:06:28 reply_measured with playbacks_in_session 4 - a MERGED session, which item 422's own rule
+           says can never be a measured reply - from my espeak/paplay test window, never examined. Now annotated
+           TEST_TRAFFIC with that evidence (merged_session, speech_band_share 0.084, no person spoke).
+   (b) The count can no longer be misread: human_summary prints
+         reply_measured 2 (0 usable, 2 rows carry the class)
+         live: reply 1 (0 usable)
+       and the receipt carries a "usable_replies" field (attributed to a known playback) as the takeaway number.
+   (c) Proven on the live log after the annotation: totals reply_measured 2 / usable 0; live-only reply 1 / usable 0; and
+       the existing "replies: attributed 0" statement agrees with both - the published numbers and the lane's headline now
+       say the same thing.
+   REFUTE CONDITION HONOURED: nothing was deleted. Both rows, the retraction and the annotation all remain in the log,
+       which is why the reviewer could verify them; only the labelling and the published figures changed.
+   Suites: system python3 453 passed; .venv 445 passed, 2 skipped; tests/test_day_readout.py 31 passed.
+
+428. [ ] "USABLE" DOES NOT YET EXCLUDE TEST TRAFFIC OR AN UNKNOWN ANNOTATION
+   WHY THIS IS NEXT. The reviewer of item 427 accepted the change but named a real hole: attribution counts a row as usable
+   when it has a known turn and a playback position, WITHOUT checking whether the session is marked test traffic or the row
+   is annotated UNKNOWN. Neither reviewed row triggers it (both have no turn), so today's numbers are correct - but the
+   next row that is both attributed AND test traffic would be published as a usable human reply, which is the exact class
+   of error this lane has paid for twice. The live line also reuses the TOTAL usable_replies rather than computing its own,
+   so a test-traffic row that somehow became usable would surface in both figures.
+   WHAT "DONE" MEANS.
+     (a) The hole is demonstrated, not described: a scratch log with an attributed reply_measured row that also carries
+         test traffic (and one annotated UNKNOWN) shows the CURRENT code publishing them as usable.
+     (b) Usable excludes test traffic and UNKNOWN annotations, proven by the same scratch log after the fix, with the
+         usable count dropping and the row still visible as an audit figure.
+     (c) The live-only line computes its own usable figure instead of reusing the total, and a test asserts the two can
+         differ when a test-traffic row is usable-looking.
+   REFUTE CONDITION. If excluding test traffic from "usable" would hide a real reply that was merely MISTAKEN for test
+       traffic, the item must say how that row stays recoverable (the annotation is a log row, not a deletion) rather than
+       treating an operator label as permanent truth.

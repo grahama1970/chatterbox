@@ -564,3 +564,39 @@ def test_a_missing_prompt_clip_does_not_crash_and_says_what_it_could_not_judge(t
     assert m["could_measure"] + m["could_not_measure"] + m["not_a_prompt"] + len(m["unknown"]) == len(rows)
     assert "could not be read" in m["statement"]
     assert "NO playback was judged by length" in m["statement"]
+
+
+def test_a_reply_count_that_cannot_be_read_as_people_replied(tmp_path):
+    """Item 427: the published receipt read "reply_measured 2" while the lane's headline was ZERO usable replies - one of
+    those rows was annotated UNKNOWN and the other came from a 4-playback merged session. The count must carry how many
+    rows are USABLE. Built through the real build() path so the fixture cannot drift from what the summary consumes."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import day_readout
+
+    log = tmp_path / "log.jsonl"
+    rows = [
+        {"at": "2026-12-13T12:00:00-05:00", "reply_classification": "reply_measured", "playbacks_in_session": 1,
+         "playback_end_s": 2.6, "turn_id": None, "capture": "/tmp/x.wav"},
+        {"at": "2026-12-13T12:01:00-05:00", "reply_classification": "reply_measured", "playbacks_in_session": 4,
+         "playback_end_s": 2.6, "turn_id": None, "capture": "/tmp/y.wav"},
+        {"at": "2026-12-13T12:02:00-05:00", "reply_classification": "no_audible_speech", "playbacks_in_session": 1,
+         "playback_end_s": 2.6},
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    receipt, _trace = day_readout.build(log, since=None)
+    out = day_readout.human_summary(receipt)
+    counted = (receipt.get("counts") or {}).get("reply_measured")
+    usable = receipt.get("usable_replies")
+    assert usable == 0, receipt.get("usable_replies")
+    # the figure a human reads states both numbers, so "2" cannot be read as two people replying
+    assert f"reply_measured {counted} (0 usable," in out, out
+    assert "0 usable" in out
+
+
+def test_the_usable_reply_figure_is_in_the_receipt(tmp_path):
+    """The takeaway number must be a field, not something a reader has to infer from two other figures."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "day_readout.py").read_text()
+    assert '"usable_replies"' in src
+    assert "attributed_to_a_known_playback" in src
