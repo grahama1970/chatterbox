@@ -14535,3 +14535,53 @@ t
    --since 2026-12-12T18:45:00-05:00 to cover the beat era, and the command it cites carries that scope.
    Lane suite: 342 passed.
 
+388. [x] A REFUSAL MUST QUOTE THE LEVELS IT ACTUALLY MEASURED
+   WHY THIS IS NEXT, with the measurement that raised it. Tonight's production receipt reports 5 playbacks and 5
+   detector refusals. One refusal reads:
+     "candidate rejected as render decay (3 candidate(s); first at 3.84s, peak 0.0000 vs residue 0.0000)"
+   The capture it describes has a measured peak of 0.0415 (computed independently from capture-01.wav: 533,610
+   frames at 44100, max |sample| 1358/32768). So the refusal quotes a CANDIDATE WINDOW's peak without saying so, and
+   omits the capture's own peak, which reads as "the capture was silent" when it was not. Worse, both operands of the
+   ratio (0.0000 vs 0.0000) are below one LSB: comparing them is not evidence of render decay at all.
+   WHAT "DONE" MEANS.
+     (a) A refusal names the capture's own peak AND the candidate window's peak, each labelled, so a reader cannot
+         mistake a quiet window for a silent capture.
+     (b) A decay comparison whose operands are both below the stated noise floor is reported as not-evidence (its own
+         wording/code) instead of asserting "this is the render fading".
+     (c) Proven by running the SAME capture-01.wav back through detect(): the new reason quotes the capture peak that
+         an independent computation gives (0.0415 +/- rounding), and the sub-floor comparison is labelled as such.
+   REFUTE CONDITION. If naming the capture peak would make a genuinely silent capture read as active (e.g. a DC
+   offset or a single click dominating the max), the peak must be reported beside a stated measure of the energy
+   actually present, not the max alone - a number that can be dominated by one sample is not evidence of sound.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-388-receipt.json, verdict captured).
+   ROOT CAUSE, found by reading the code rather than rewording the message: _rms() already returns a 0..1 level, and
+   the refusal divided window_peak/residue by 32768 a SECOND time. Every quoted level was therefore 1/32768 of the
+   truth - which is why a capture measuring 0.0226 loudest-frame RMS printed as "peak 0.0000", and why the ratio
+   "0.0000 vs 0.0000" was being asserted as evidence of render decay.
+   (a) The refusal now names the capture's own peak and the candidate WINDOW's peak, each labelled, printed in the
+       unit _rms() measured.
+   (b) A decay ratio whose operands are both under DECAY_ASSERT_FLOOR (0.002) is reported as "both window and
+       residue are at the noise floor, so the decay comparison is not evidence" instead of "this is the render
+       fading".
+   (c) Proven by running the SAME capture-01.wav back through detect(): reported capture_peak 0.0226 against an
+       independent decode of the file (533,610 frames @44100, loudest frame RMS 0.0244) - same order, nonzero, and
+       the fitted test asserts the reported value lies within 0.5x-1.5x of that independent number.
+   Refute condition held: capture_peak is the loudest FRAME RMS, not a sample max, so a single click or a DC offset
+   cannot dominate it and make a silent capture read as active.
+   Lane suite: 369 passed.
+
+389. [ ] THE REFUSAL'S THRESHOLD MUST BE REPRODUCIBLE FROM THE FILE
+   WHY THIS IS NEXT. Item 388 made the refusal quote the levels it measured, but the refusal still does not say
+   WHICH threshold judged them, even though detect() computes one from the capture's own noise floor
+   (`threshold = max(floor * floor_mult, ABS_FLOOR_RMS)`). A reader cannot check the verdict without re-deriving that
+   number - the same class of unverifiable claim item 388 removed for peaks.
+   WHAT "DONE" MEANS.
+     (a) The refusal states the threshold it used, the noise floor it came from, and the multiplier, so the verdict
+         is reproducible from the file plus the message.
+     (b) Recomputing the threshold from those three stated numbers reproduces the one the detector used (within
+         rounding).
+     (c) Proven on the real capture: the stated floor/multiplier/threshold are printed, and an independent
+         recomputation from the wav's own frame levels reproduces the threshold.
+   REFUTE CONDITION. If the threshold cannot be reproduced from the stated numbers (e.g. it also depends on state
+   the message omits), the refusal must say it is not reproducible rather than printing numbers that look checkable -
+   a number that invites a check it cannot survive is worse than no number.

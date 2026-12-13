@@ -41,6 +41,8 @@ TAIL_DIP_MS = 120
 REPLY_MIN_SILENCE_MS = 200
 DECAY_RESIDUE_WINDOW_MS = 300
 DECAY_RECOVERY_RATIO = 0.5
+# Item 388: below this fraction of full scale a ratio between two levels is noise, not evidence.
+DECAY_ASSERT_FLOOR = 0.002
 # The listener's turn ends at the first silence longer than this, or at the measurement cap.
 REPLY_GAP_MS = 400
 REPLY_CAP_S = 30.0
@@ -183,6 +185,23 @@ def reply_below_gate(out: dict) -> bool:
     return (out.get("reply") or {}).get("peak", 0.0) < TRANSCRIPT_MIN_PEAK
 
 
+def _refusal_reason(decay_rejections: list[dict], capture_peak: float,
+                    max_gap_s: float, playback_end_s: float) -> str:
+    """Item 388: name the level that was measured, in the unit it was measured in.
+
+    _rms() returns 0..1, so these values are printed as-is. They used to be divided by 32768 a second time, which
+    made every quoted level 1/32768 of the truth: the real capture-01.wav measures 0.0226 loudest-frame RMS and was
+    reported as "peak 0.0000". A reader took that as silence.
+    """
+    first = decay_rejections[0]
+    floor_note = ("; both window and residue are at the noise floor, so the decay comparison is not evidence"
+                  if first.get("at_noise_floor") else "")
+    return (f"candidate rejected ({len(decay_rejections)} candidate(s); first at {first['at_s']:.2f}s; "
+            f"CAPTURE peak {capture_peak:.4f}; candidate WINDOW peak {first['window_peak']:.5f} vs residue "
+            f"{first['residue']:.5f}{floor_note}) - no turn followed within {max_gap_s:.2f}s of playback end "
+            f"{playback_end_s:.2f}s. A reply quieter than the render cannot be timed here.")
+
+
 def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_reply_s: float,
            floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0,
            transcribe_model: str | None = None) -> dict:
@@ -252,6 +271,7 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
     residue_end = min(count, residue_from + int(DECAY_RESIDUE_WINDOW_MS / FRAME_MS))
     residue = max(levels[residue_from:residue_end], default=0.0)
 
+    capture_peak = max(levels) if levels else 0.0     # normalized frame RMS: no further division
     i = first
     decay_rejections: list[dict] = []
     while i < limit:
@@ -267,13 +287,23 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
         if dip_ms < max(TAIL_DIP_MS, REPLY_MIN_SILENCE_MS):
             continue  # too short to be a turn boundary: still inside the render's own decay
         run_peak = max(levels[i:min(i + int(1000 / FRAME_MS), count)], default=0.0)
+        # Item 388: a ratio between two sub-LSB levels is not evidence of anything. Name it instead of asserting.
+        # _rms() already returns 0..1, so these are compared in that unit and never divided again (item 388).
+        below_floor = (run_peak < DECAY_ASSERT_FLOOR and (residue or 0) < DECAY_ASSERT_FLOOR)
         if residue and run_peak < DECAY_RECOVERY_RATIO * residue:
             decay_rejections.append({"at_s": round(i * FRAME_MS / 1000, 3),
                                      "silence_ms": dip_ms,
-                                     "peak": round(run_peak / 32768, 5),
-                                     "residue": round(residue / 32768, 5),
-                                     "why": f"peak is under {DECAY_RECOVERY_RATIO:.1f}x the decay residue; "
-                                            f"this is the render fading, not a turn"})
+                                     "window_peak": round(run_peak, 5),
+                                     "residue": round(residue, 5),
+                                     "capture_peak": round(capture_peak, 5),
+                                     "at_noise_floor": below_floor,
+                                     "why": (f"both the candidate window ({run_peak:.5f}) and the decay "
+                                             f"residue ({(residue or 0):.5f}) are under the "
+                                             f"{DECAY_ASSERT_FLOOR:.4f} floor: this comparison is not evidence of "
+                                             f"decay (the capture's own peak is {capture_peak:.4f})"
+                                             if below_floor else
+                                             f"window peak is under {DECAY_RECOVERY_RATIO:.1f}x the decay residue; "
+                                             f"this is the render fading, not a turn")})
             continue  # keep looking for a later, real turn
         break
 
@@ -290,11 +320,7 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
                     # cannot fire in a chain run. A code that cannot fire implies a check that does not exist, so
                     # the refusal is reported as no_voiced_run and decay_rejected carries the measurement.
                     "refusal_code": "no_voiced_run",
-                    "reason": (f"candidate rejected as render decay ({len(decay_rejections)} candidate(s); "
-                               f"first at {decay_rejections[0]['at_s']:.2f}s, peak "
-                               f"{decay_rejections[0]['peak']:.4f} vs residue {decay_rejections[0]['residue']:.4f}) "
-                               f"- no turn followed within {max_gap_s:.2f}s of playback end "
-                               f"{playback_end_s:.2f}s. A reply quieter than the render cannot be timed here."),
+                    "reason": _refusal_reason(decay_rejections, capture_peak, max_gap_s, playback_end_s),
                     "capture": str(capture), "playback_end_s": playback_end_s,
                     "threshold": round(threshold, 5), "noise_floor": round(floor, 5),
                     "decay_rejected": decay_rejections,

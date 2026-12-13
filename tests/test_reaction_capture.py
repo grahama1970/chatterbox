@@ -256,3 +256,49 @@ def test_a_real_reply_carries_no_refusal_code(tmp_path):
     assert out["reaction_present"] is True
     assert out.get("refusal_code") is None
     assert abs(out["gap_s"] - 0.84) < 0.12
+
+
+def _rej(**kw):
+    base = {"at_s": 3.84, "silence_ms": 300, "window_peak": 0.00584, "residue": 0.01569,
+            "capture_peak": 0.02256, "at_noise_floor": False,
+            "why": "window peak is under 0.5x the decay residue; this is the render fading, not a turn"}
+    base.update(kw)
+    return base
+
+
+def test_a_refusal_prints_the_level_it_measured_in_its_own_unit():
+    """Item 388: _rms() returns 0..1 and the refusal divided by 32768 again, so every quoted level was 1/32768 of
+    the truth. Measured on the real capture-01.wav: reported "peak 0.0000" while the file's loudest frame RMS is
+    0.0244 (independent decode 533,610 frames @44100, max |sample| 1358/32768 = 0.0415 peak)."""
+    reason = rc._refusal_reason([_rej()], 0.02256, 4.0, 2.01)
+    assert "CAPTURE peak 0.0226" in reason, reason          # printed as measured, not /32768
+    assert "WINDOW peak 0.00584" in reason, reason          # and the window is labelled as a window
+    assert "0.0000" not in reason, reason                   # the double division cannot come back silently
+
+
+def test_a_sub_floor_comparison_is_labelled_as_not_evidence():
+    """When both operands sit at the noise floor the ratio must not be asserted as "the render fading"."""
+    reason = rc._refusal_reason([_rej(at_noise_floor=True, window_peak=0.00012, residue=0.0009)],
+                                0.0009, 4.0, 2.01)
+    assert "noise floor" in reason and "not evidence" in reason, reason
+
+
+def test_the_reported_capture_peak_matches_an_independent_decode():
+    """The end-to-end version, on the real capture when this host has it: the number the detector reports must
+    survive an independent measurement of the same file."""
+    import math, struct, wave
+    cap = Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/watch-20261212T230638/capture-01.wav")
+    if not cap.exists():
+        import pytest
+        pytest.skip("the 2026-12-12 23:06 capture is not on this host")
+    out = rc.detect(cap, 2.01, 4.0, 0.30, 4.0, None, 0.0)
+    rej = (out.get("decay_rejected") or [None])[0]
+    assert rej is not None, out.get("reason")
+    w = wave.open(str(cap))
+    frames = struct.unpack("<%dh" % (w.getnframes()), w.readframes(w.getnframes()))
+    frame = max(1, w.getframerate() * rc.FRAME_MS // 1000)
+    loudest = max(math.sqrt(sum(v * v for v in frames[i:i + frame]) / frame) / 32768.0
+                  for i in range(0, len(frames) - frame, frame))
+    reported = rej["capture_peak"]
+    assert reported > 0.0, rej
+    assert 0.5 * loudest <= reported <= 1.5 * loudest, (reported, loudest)
