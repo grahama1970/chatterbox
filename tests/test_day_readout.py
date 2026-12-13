@@ -315,3 +315,48 @@ def test_auto_scoping_states_the_time_it_excluded(tmp_path):
     receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
     assert receipt["liveness"]["pre_boundary_excluded_s"] == 3600.0, receipt["liveness"]
     assert "OUTSIDE this window" in receipt["pre_boundary_note"], receipt["pre_boundary_note"]
+
+
+def test_two_readers_that_disagree_make_the_receipt_unsound(tmp_path, monkeypatch):
+    """Item 383: play_watcher.report() and day_readout.liveness_evidence() derive the same boundary independently.
+    If they disagree the receipt must be unsound and name BOTH values - it must never pick a winner."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+        row("2026-12-12T18:31:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    real = dr.liveness_evidence
+
+    # direction 1: the receipt's own scan claims a LATER boundary than the report
+    def later(log_path):
+        got = real(log_path)
+        got = dict(got, boundary_at="2026-12-12T18:20:00-05:00")
+        return got
+    monkeypatch.setattr(dr, "liveness_evidence", later)
+    rc = dr.main(["--log", str(log), "--out-dir", str(out), "--since", "2026-12-12T18:00:00-05:00"])
+    rec = json.loads(sorted(out.glob("readout-*.json"))[-1].read_text())
+    assert rc == 2, (rc, rec["soundness"])
+    joined = " ".join(rec["soundness"]["problems"])
+    assert "18:20:00" in joined and "18:00:00" in joined, joined   # both values, no winner chosen
+
+    # direction 2: the scan claims an EARLIER boundary - the comparison is not one-sided
+    monkeypatch.setattr(dr, "liveness_evidence",
+                        lambda p: dict(real(p), boundary_at="2026-12-12T17:00:00-05:00"))
+    out2 = tmp_path / "out2"
+    rc2 = dr.main(["--log", str(log), "--out-dir", str(out2), "--since", "2026-12-12T18:00:00-05:00"])
+    rec2 = json.loads(sorted(out2.glob("readout-*.json"))[-1].read_text())
+    assert rc2 == 2, (rc2, rec2["soundness"])
+    assert "17:00:00" in " ".join(rec2["soundness"]["problems"])
+
+
+def test_agreeing_readers_do_not_fire_on_the_live_log():
+    """The comparison must not fire spuriously: on the real log both readers name the same boundary."""
+    log = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl")
+    if not log.exists():
+        import pytest
+        pytest.skip("live log not present on this host")
+    live = dr.liveness_evidence(log)
+    report, _cmd = dr.run_report(log, live["boundary_at"])
+    assert dr.liveness_disagreements(live, report.get("window") or {}) == [], (
+        live.get("boundary_at"), report["window"].get("liveness_recording_from"))

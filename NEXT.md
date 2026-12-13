@@ -14346,7 +14346,7 @@ t
    test pins that. One test I wrote asserted 1200 s for a 40-minute exclusion; the arithmetic said 2400 s and the
    test was wrong, not the code. Lane suite: 354 passed.
 
-383. [ ] THE TWO REPORTS MUST AGREE ABOUT THE SAME LOG
+383. [x] THE TWO REPORTS MUST AGREE ABOUT THE SAME LOG
    WHY THIS IS NEXT. There are now two readers of one log: play_watcher.py --report (gaps, bands, boundary) and
    day_readout.py (the dated receipt, which embeds that report). They derive liveness independently - the report
    computes it from rows, day_readout.py recomputes it in liveness_evidence() - so both can be right in isolation
@@ -14362,6 +14362,33 @@ t
    REFUTE CONDITION. If the comparison can ever call a receipt sound that the report alone would call unsound (or
    vice versa) by choosing which side to trust, it must compare BOTH directions and report a disagreement, not pick
    a winner - a receipt that hides which reader it believed is worse than two numbers.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-383-receipt.json, verdict captured).
+   (a) liveness_disagreements() compares the embedded report's window block against the receipt's own scan, on BOTH
+       the timestamp and the evidence source, and appends a problem naming both values - it never picks a winner.
+   (b) The check can only DEMOTE: build() appends its findings to soundness.problems and sets ok=False; no branch
+       clears a problem or restores ok, so it cannot promote an unsound receipt.
+   (c) Proven both ways: with a scan claiming a LATER boundary the receipt exits 2 naming both timestamps, and with
+       an EARLIER boundary it also exits 2 - the comparison is not one-sided. On the live log the two readers agree
+       (18:45:26 / first_heartbeat_row on both sides), the check does not fire, and the receipt stays sound (exit 0).
+   Lane suite: 356 passed.
+
+384. [ ] THE RECEIPT MUST NOT DEPEND ON THE UNIT'S MOOD
+   WHY THIS IS NEXT. day_readout.py embeds unit_state() (systemctl --user show ...) in every receipt, and item 382
+   made unit restarts a reported number. But the receipt is written for a LOG - which may have come from a run that
+   ended hours ago, or from a scratch watcher started by hand. Nothing says whether the live unit is even the
+   producer of the log being judged, and unit_state() failing silently would let a receipt claim restarts from a
+   source it could not read.
+   WHAT "DONE" MEANS.
+     (a) The receipt states the producer relationship: whether the live unit's process is the one writing this log
+         (or that it cannot be determined), rather than implying it.
+     (b) A failure to read the unit is a NAMED problem in soundness (or an explicit "unit unreadable" field), not an
+         empty dict that reads like a healthy unit with no restarts.
+     (c) Proven by running the receipt with the unit stopped and with the unit running: the producer statement and
+         the readability field differ, and a deliberately broken systemctl call cannot yield a receipt that reads
+         as "no restarts".
+   REFUTE CONDITION. If naming the producer can be satisfied by guessing (matching a pid that happens to exist),
+   the field must say UNDETERMINED rather than name a process it did not verify - a wrong producer is worse than an
+   admitted unknown.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE

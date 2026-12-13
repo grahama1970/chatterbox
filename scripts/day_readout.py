@@ -138,6 +138,28 @@ def soundness(report: dict) -> dict:
     return {"ok": not problems, "problems": problems}
 
 
+def liveness_disagreements(live: dict, window: dict) -> list[str]:
+    """Item 383: two readers derive the liveness boundary from the same log - play_watcher.report() (embedded here)
+    and liveness_evidence() above. Each can be right alone and wrong together, so compare them and DEMOTE only.
+
+    Both directions are compared and neither side is trusted: a disagreement names both values. The check can never
+    promote a receipt - it only appends problems - so it cannot turn an unsound receipt sound.
+    """
+    problems: list[str] = []
+    report_at = window.get("liveness_recording_from")
+    report_src = window.get("liveness_boundary_source")
+    mine_at, mine_src = live.get("boundary_at"), live.get("boundary_source")
+    if report_at is None and mine_at is None:
+        return problems
+    if report_at != mine_at:
+        problems.append(f"the report says liveness recording began at {report_at} but the receipt's own scan says "
+                        f"{mine_at}: two readers of one log disagree, so neither number is quotable")
+    if report_src != mine_src:
+        problems.append(f"the report names the boundary evidence {report_src!r} but the receipt's own scan names "
+                        f"{mine_src!r}: the two readers disagree about what proves liveness began")
+    return problems
+
+
 def window_class(span_s: float, known: bool = True) -> str:
     """Same thresholds as play_watcher._human, so the class can never contradict the rendered span.
 
@@ -168,6 +190,11 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
     report, command = run_report(log, since)
     sound = soundness(report)
     window = report.get("window") or {}
+    # Compare the two readers AFTER the report exists; disagreements can only add problems.
+    disagreements = liveness_disagreements(live, window)
+    if disagreements:
+        sound["problems"] = list(sound.get("problems") or []) + disagreements
+        sound["ok"] = False
     span = float(window.get("span_s") or 0.0)
     receipt = {
         "schema": SCHEMA,
