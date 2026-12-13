@@ -35,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     --render) RENDER="${2:?}"; shift 2 ;;
     --wait) WAIT="${2:?}"; shift 2 ;;
     --line) LINE="${2:?}"; shift 2 ;;
+    --log) LOG="${2:?}"; shift 2 ;;
     --wer-max) WER_MAX="${2:?}"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -65,6 +66,20 @@ ROWS_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 export CHATTERBOX_REFERENCE_TEXT="$LINE"
 pactl suspend-sink "$SINK" 0 2>/dev/null || true
 echo
+# Item 393: verify the microphone from the unit's OWN last capture before spending a human run. This never opens a
+# second stream (a second parec beside the unit gets near-silence), and it refuses before the prompt appears.
+python3 "$HERE/drill_preflight.py" --log "$LOG"
+PREFlight_RC=$?
+if [[ "$PREFlight_RC" -eq 6 ]]; then
+  echo >&2
+  echo "refusing before asking you to speak: the input is dead (see the pre-flight above)." >&2
+  echo "Fix the microphone, then re-run - your voice cannot fix a muted input." >&2
+  exit 6
+fi
+if [[ "$PREFlight_RC" -eq 4 ]]; then
+  echo "  (proceeding without a rig check: no earlier capture to judge)" >&2
+fi
+
 echo "=== playing the render ($(basename "$RENDER")) through $SINK"
 paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }
 

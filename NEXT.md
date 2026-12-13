@@ -14698,7 +14698,7 @@ t
    The test runs the real embedded body (not a paraphrase of it), so it fails if the branch is removed or reordered.
    Lane suite: 380 passed.
 
-393. [ ] CHECK THE MICROPHONE BEFORE SPENDING THE HUMAN RUN
+393. [x] CHECK THE MICROPHONE BEFORE SPENDING THE HUMAN RUN
    WHY THIS IS NEXT. Item 392 makes a dead input honest AFTER the attempt. But the drill still asks the operator to speak
    first and only then discovers the input was dead - and this drill is the single route to the lane's goal, so the run
    it burns is the scarce resource. The measured facts from tonight: the dead-input bound is 1e-5, the live room sits at
@@ -14716,3 +14716,34 @@ t
    constraint: a second parec while the unit runs gets near-silence), the pre-flight must instead read the level from
    the unit's own most recent capture rather than opening a second stream - a pre-flight that makes the real capture
    silent would be worse than no pre-flight.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-393-receipt.json, verdict captured).
+   (a) scripts/drill_preflight.py runs BEFORE the playback and the "SPEAK NOW" prompt (drill lines 71 -> 84 -> 88) and
+       exits 6 on a dead input, so the operator is never asked to speak into a muted microphone: proven by running the
+       whole drill on a dead-capture log - rc 6, no paplay, no prompt.
+   (b) It prints the measured numbers beside the bar: on the live log "capture peak 0.0223 | quiet decile 0.004164
+       (upper bound on the room) | bar 0.003".
+   (c) Proven both ways: dead capture -> rc 6 with "not hearing the room" and NO decile caveat; amplitude-6000 capture
+       -> rc 0 with the decile, the bar and the upper-bound caveat; empty log -> rc 4 with "this is NOT a statement
+       that the rig works".
+   Refute condition held: the pre-flight opens no capture stream at all - it reads the unit's own newest wav via
+   wave.open (verified: no subprocess/parec/device open in the file), so it cannot make the real capture silent.
+   Two defects of my own fixed while proving it: the first version called the capture's loudest frame the "room level"
+   (that frame is the playback, which produced a "0x headroom" claim), and the dead branch carried the live branch's
+   decile caveat. Both are now branches, and the quiet decile is labelled an UPPER BOUND rather than a measurement of
+   the quiet room. Lane suite: 381 passed.
+
+394. [ ] THE PRE-FLIGHT MUST NOT CALL A STALE CAPTURE "LIVE"
+   WHY THIS IS NEXT, with the number that raised it. Item 393's pre-flight reported ROOM_LIVE from a capture whose row
+   was 8,848 s old - two and a half hours. The verdict sounded like a check of the microphone now; it was a reading of
+   a wav written before the operator had even decided to run the drill. That is the same stale-evidence claim this lane
+   has spent the night removing from the reports.
+   WHAT "DONE" MEANS.
+     (a) The verdict carries the evidence's age, and when the newest capture is older than a stated freshness bound the
+         verdict is STALE - not ROOM_LIVE - with its own wording and exit code.
+     (b) A STALE verdict does not block the run (it is not proof of failure) but it must never be presented as a
+         verified rig, and the drill must say the microphone will be checked by the capture this run produces instead.
+     (c) Proven both ways: the live log (age ~8.8 ks) yields STALE with the age printed; a capture written seconds ago
+         yields ROOM_LIVE.
+   REFUTE CONDITION. If the freshness bound cannot be met by any capture the unit produces (because it only captures
+   around playbacks), then STALE is the normal pre-run state and must be described as such - never as an error, and
+   never silently upgraded to ROOM_LIVE by rounding an age.

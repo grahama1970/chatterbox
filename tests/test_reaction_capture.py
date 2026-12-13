@@ -453,3 +453,41 @@ def test_the_drill_reports_a_rig_failure_instead_of_blaming_the_speaker(tmp_path
     rc2, out2 = run([{"reply_classification": "no_audible_speech", "at": "2026-12-13T04:41:00-05:00",
                       "attempt": 1, "playbacks_in_session": 1}], "speechless")
     assert rc2 == 5 and '"verdict": "FAIL"' in out2, (rc2, out2)
+
+
+def test_the_drill_preflights_the_mic_before_spending_a_human_run(tmp_path):
+    """Item 393: the drill is the only route to the lane's goal, so a dead input must be found BEFORE the operator is
+    asked to speak - and the pre-flight must read the unit's own last capture, never open a second stream."""
+    import json, subprocess, wave
+    pre = Path(__file__).resolve().parents[1] / "scripts" / "drill_preflight.py"
+
+    def wav(path, frames, amp=0):
+        with wave.open(str(path), "w") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+            w.writeframes(b"".join(int(amp * (1 if i % 2 else -1)).to_bytes(2, "little", signed=True)
+                                   for i in range(frames)))
+
+    dead_wav = tmp_path / "dead.wav"; wav(dead_wav, 16000 * 3, amp=0)
+    live_wav = tmp_path / "live.wav"; wav(live_wav, 16000 * 3, amp=6000)
+
+    def log_for(path, label):
+        lg = tmp_path / f"{label}.jsonl"
+        lg.write_text(json.dumps({"at": "2026-12-13T04:50:00-05:00", "attempt": 1,
+                                  "playbacks_in_session": 1, "capture": str(path)}) + "\n")
+        return lg
+
+    dead = subprocess.run([sys.executable, str(pre), "--log", str(log_for(dead_wav, "dead"))],
+                          capture_output=True, text=True)
+    assert dead.returncode == 6, dead.stdout
+    assert "not hearing the room" in dead.stdout, dead.stdout
+    assert "UPPER BOUND" not in dead.stdout, dead.stdout        # the decile caveat belongs to the live branch only
+
+    live = subprocess.run([sys.executable, str(pre), "--log", str(log_for(live_wav, "live"))],
+                          capture_output=True, text=True)
+    assert live.returncode == 0, live.stdout
+    assert "quiet decile" in live.stdout and "bar" in live.stdout, live.stdout
+
+    # no prior capture: it must say so rather than implying the rig was verified
+    empty = tmp_path / "empty.jsonl"; empty.write_text("")
+    none = subprocess.run([sys.executable, str(pre), "--log", str(empty)], capture_output=True, text=True)
+    assert none.returncode == 4 and "NOT a statement that the rig works" in none.stdout, none.stdout
