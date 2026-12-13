@@ -584,3 +584,16 @@ def test_a_stale_row_claim_never_outranks_the_beats(tmp_path, capsys):
     assert gap["stale_row_claim"], gap                        # and the disagreement is not silent
     assert gap["stale_row_claim"]["row_claims_s"] == 300.0
     assert gap["stale_row_claim"]["beats_say_s"] == 60.0
+
+
+def test_a_session_ends_only_when_a_stream_it_counted_ends():
+    """Item 419: the watcher closed a session on ANY 'remove' event while a capture was open, including streams it never
+    counted (espeak's own output, another sink, a notification). Captures were 10.2 s long while the rows claimed a
+    0.18 s span and were marked unmeasurable_invalid_span - 61 sessions of one day - even though the whole prompt had
+    been recorded. The refute condition held: the span was an artefact of the COMPUTATION, not of a late start."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "counted_inputs" in src
+    assert "ignoring end of uncounted stream" in src
+    # the remove branch must consult the set before closing the session
+    remove_block = src.split('elif "\'remove\'" in line and capture is not None:', 1)[1][:600]
+    assert "counted_inputs" in remove_block, remove_block[:300]

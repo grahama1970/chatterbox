@@ -15684,7 +15684,7 @@ t
    alone and the suite is green twice afterwards. That test reads the real log and races the live writer - recorded here
    rather than hidden.
 
-419. [ ] THE RECORDER STARTS AFTER THE PROMPT, SO SHORT PROMPTS CAN NEVER BE MEASURED
+419. [x] THE RECORDER STARTS AFTER THE PROMPT, SO SHORT PROMPTS CAN NEVER BE MEASURED
    WHY THIS IS NEXT, straight out of item 418's numbers: 61 sessions logged "playback span 0.066-0.119s under 0.25s: the
    recorder started after the stream did". The prompts are 2.6 s long. A span of 0.07 s means the capture began when the
    stream was already over, so those sessions could not measure a reply whoever spoke - and they are 37% of the day.
@@ -15698,3 +15698,36 @@ t
          basis, so a person speaking into that window can actually be measured.
    REFUTE CONDITION. If the short span is an artefact of how the span is COMPUTED rather than of when recording began,
    fix the computation and say so - do not change the recorder to satisfy a broken measurement.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-419-receipt.json, verdict captured).
+   THE REFUTE CONDITION HELD - it was the COMPUTATION, and the artefact proved it:
+     - rows at 12:05:54 and 12:18:49 reported playback_end_s 0.243 and 0.180, but the capture files they name are 10.3 s
+       and 10.2 s long. A 10 s capture is not a recorder that started after a 2.6 s prompt finished.
+     - `pactl subscribe` during one run showed TWO sink-inputs (an espeak-ng stream, then the prompt's paplay stream),
+       each with its own new/remove.
+   CAUSE: the loop closed a session on ANY 'remove' event while a capture was open - including streams it never counted -
+   so an unrelated stream's end set playback_end ~0.2 s into a 10 s capture and the row was marked
+   unmeasurable_invalid_span. 61 sessions of the day were that artefact, not a rig fault.
+   FIX: the loop tracks `counted_inputs` (the sink-input ids actually counted into the session), resets it when a new
+   capture starts, and on 'remove' ignores any id it never counted ("ignoring end of uncounted stream ..."). The session
+   closes only when a stream it counted ends; when no id could be resolved the old behaviour is kept, so a real prompt
+   end is never missed.
+   PROVEN on a real entry run: row 2026-12-13T12:20:41-05:00, no_audible_speech, playbacks_in_session 1,
+   playback_end_s 2.571 - consistent with the 2.6 s prompt (was 0.18-0.243). Chain receipt agreed (corpus eligible=False,
+   "not a measured reply").
+   Suites: system python3 441 passed; .venv 433 passed, 2 skipped; tests/test_play_watcher_report.py 33 passed.
+
+420. [ ] NOBODY HAS CHECKED WHAT THE SPAN FIX DID TO THE DAY, AND WHAT STILL BLOCKS A MEASUREMENT
+   WHY THIS IS NEXT. Item 419 changed how a session's end is decided, and item 418 gave the readout a way to say whether
+   sessions could measure at all. Neither has been applied together to the day: the last split (56 could measure / 110
+   could not) was computed BEFORE the fix, and 49 of those 110 were "the prompt merged with another playback". If the
+   merge count did not move, the fix is narrower than believed; if it did, the lane's real obstacle is now something else
+   and must be named.
+   WHAT "DONE" MEANS.
+     (a) Before/after numbers from the same function: the measurability split computed for the rows before 419's fix and
+         for the rows after it, side by side, with the counts stated.
+     (b) Every remaining cause of "could not measure" named with its count, and the largest one explained from a row
+         (what the row records, not what the code intends).
+     (c) A statement of what a person speaking today would actually encounter: how many sessions in the current window
+         could have measured a reply, so the next human run is not a lottery.
+   REFUTE CONDITION. If the split cannot be compared because the window boundary moved (item 382's auto-scope), the item
+   states the boundary used and computes both buckets on the SAME rows rather than reporting two incomparable numbers.

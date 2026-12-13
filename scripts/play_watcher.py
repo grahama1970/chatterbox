@@ -434,6 +434,11 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     playback_end: float | None = None
     deadline: float | None = None          # when to stop listening for a reply
     in_session = 0                          # playbacks covered by the current capture
+    # Item 419: which sink-inputs this session actually counted. A 'remove' for anything else (a synthesizer stream, a
+    # notification, another sink's audio) must NOT close a session: doing so recorded a 0.18 s span for a 2.6 s prompt -
+    # the captures were 10.2 s long while the rows claimed the recorder started after the stream. That mislabelled 61
+    # sessions of the day as unmeasurable_invalid_span when the recorder had in fact captured the whole prompt.
+    counted_inputs: set[str] = set()
     watched_sink = _watched_sink(sink)
     ignored_playbacks = 0
     unfiltered = 0
@@ -591,12 +596,23 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                                 capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
                                 _ACTIVE["capture"] = capture
                                 in_session = 0
+                                counted_inputs = {inp} if inp else set()
+                            elif inp:
+                                counted_inputs.add(inp)
                                 print(f"[watch] playback {playbacks_observed} started -> recording "
                                       f"{source}", flush=True)
                             in_session += 1
                             playback_end = None     # a new stream means the session is still live
                             deadline = None
                         elif "'remove'" in line and capture is not None:
+                            removed = line.split("#", 1)[1].strip().split()[0] if "#" in line else ""
+                            if removed and counted_inputs and removed not in counted_inputs:
+                                # Item 419: this stream was never counted into this session, so its end says nothing
+                                # about when the prompt ended. Closing here is what produced 0.18 s spans for 2.6 s
+                                # prompts and marked the session unmeasurable.
+                                print(f"[watch] ignoring end of uncounted stream {removed} "
+                                      f"(session streams: {sorted(counted_inputs)})", flush=True)
+                                continue
                             playback_end = time.time() - capture.started
                             deadline = time.time() + window_s
                             print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
