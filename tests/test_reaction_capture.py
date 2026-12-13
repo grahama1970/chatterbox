@@ -873,3 +873,81 @@ def test_a_retraction_withholds_a_row_without_deleting_it(tmp_path):
     assert forced.returncode == 0, forced.stderr
     last = [json.loads(l) for l in log.read_text().splitlines() if l.strip()][-1]
     assert last["cited_by"], last
+
+
+# --- item 409: the drill must know WHAT was said, not only that something was -----------------------------------
+
+def _drill_from_row(tmp_path, row: dict):
+    """Score one already-measured row with --from-row: no playback, no microphone, no noise in a test run."""
+    import json, subprocess
+    drill = Path(__file__).resolve().parents[1] / "scripts" / "human_reply_drill.sh"
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps(row) + "\n")
+    # a real, readable clip: --from-row plays nothing, but the drill still validates that its render exists
+    import wave
+    clip = tmp_path / "clip.wav"
+    with wave.open(str(clip), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 1600)
+    return subprocess.run(["bash", str(drill), "--log", str(log), "--from-row", row["at"],
+                           "--render", str(clip)], capture_output=True, text=True)
+
+
+def _payload(out: str) -> dict:
+    """The drill prints several JSON objects (plan, payload, counts, final report). Pick the one that IS the payload.
+
+    json.loads on the whole output fails with "Extra data": the objects are concatenated, not wrapped in a list.
+    """
+    import json
+    dec = json.JSONDecoder()
+    i = 0
+    while True:
+        i = out.find("{", i)
+        if i < 0:
+            raise AssertionError(f"no payload object in drill output:\n{out}")
+        try:
+            obj, _ = dec.raw_decode(out[i:])
+        except json.JSONDecodeError:
+            i += 1
+            continue
+        if isinstance(obj, dict) and "transcript" in obj and "verdict" in obj:
+            return obj
+        i += 1
+
+
+def test_the_drill_reads_the_replys_words_from_the_row_itself(tmp_path):
+    """A watcher-captured reply is not in reaction_log, so the drill used to score transcript=None and read PASS just
+    because a reply existed. The word check already stored the words on the row."""
+    row = {"schema": "chatterbox.play_watch.v1", "at": "2026-12-13T11:30:00-05:00", "attempt": 1,
+           "playbacks_in_session": 1, "reply_classification": "reply_measured", "gap_s": 1.4, "playback_end_s": 2.6,
+           "capture": "x.wav", "word_check": {"verdict": "SPEECH", "words": "I don't know.", "decided_by": "word_check"}}
+    r = _drill_from_row(tmp_path, row)
+    assert r.returncode in (0, 5), (r.returncode, r.stdout, r.stderr)   # 0 = PASS, 5 = anything else
+    p = _payload(r.stdout)
+    assert p["transcript"] == "I don't know."
+    assert "word_check" in p["transcript_source"]
+    assert p["wer"] is not None                      # scored against the scripted line, not skipped
+    assert p["wer"] == 1.0 and p["verdict"] == "FAIL"  # "I don't know" is not the kettle line, and the drill says so
+
+
+def test_a_reply_whose_words_cannot_be_read_is_not_a_pass(tmp_path):
+    row = {"schema": "chatterbox.play_watch.v1", "at": "2026-12-13T11:30:00-05:00", "attempt": 1,
+           "playbacks_in_session": 1, "reply_classification": "reply_measured", "gap_s": 1.4, "playback_end_s": 2.6,
+           "capture": "x.wav"}
+    r = _drill_from_row(tmp_path, row)
+    p = _payload(r.stdout)
+    assert p["transcript"] is None
+    assert p["verdict"] == "UNVERIFIED_TEXT", p
+    assert "not a pass" in p["why"]
+
+
+def test_words_from_a_rejected_candidate_are_never_offered_as_a_reply(tmp_path):
+    """Refute condition: a row the word check REJECTED must not lend its words as a reply transcript."""
+    row = {"schema": "chatterbox.play_watch.v1", "at": "2026-12-13T11:30:00-05:00", "attempt": 1,
+           "playbacks_in_session": 1, "reply_classification": "unmeasurable_no_words",
+           "downgraded_from": "reply_measured", "gap_s": None, "playback_end_s": 2.6, "capture": "x.wav",
+           "word_check": {"verdict": "NO_SPEECH", "words": "the kettle", "decided_by": "word_check+speech_band"}}
+    r = _drill_from_row(tmp_path, row)
+    p = _payload(r.stdout)
+    assert p["transcript"] is None, p            # the rejected row's words are not a reply transcript
+    assert p["verdict"] == "FAIL"

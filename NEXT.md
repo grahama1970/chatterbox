@@ -15275,7 +15275,7 @@ t
    Suites: system python3 409 passed; .venv 401 passed, 2 skipped. Also confirmed the unit is enabled at boot with
    linger on, so a reboot does not silently stop the corpus.
 
-409. [ ] THE DRILL CAN SEE THAT A REPLY HAPPENED BUT NOT WHAT WAS SAID
+409. [x] THE DRILL CAN SEE THAT A REPLY HAPPENED BUT NOT WHAT WAS SAID
    WHY THIS IS NEXT, with the evidence. The drill scores a run by comparing the scripted line against a transcript it
    reads back through reaction_log by turn id. But a watcher-captured reply is not stored there: for the row examined in
    item 407 the drill would score transcript=None, so WER is None and the run reads PASS purely because a reply existed.
@@ -15291,3 +15291,45 @@ t
    REFUTE CONDITION. If the stored words came from the word check's own downgrade path (a candidate rejected as
    unmeasurable_no_words), they must NOT be offered as a reply transcript: a transcript attached to a row that was not
    counted as a reply would be evidence reused for the opposite claim.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-409b-receipt.json, verdict
+   captured). The FIRST review said FAIL with three findings, all real and all fixed:
+     1. BLOCKING: UNVERIFIED_TEXT still exited 0, because `ok` stayed True - the payload said "not a pass" while the
+        exit code told a caller it passed. Now `ok = False` in that branch, so rc 5.
+     2. REFUTE HOLE: a row carrying BOTH `downgraded_from` and `reply_classification: reply_measured` with SPEECH words
+        took the words branch and handed over the rejected words. The `downgraded_from` refusal is now checked FIRST.
+     3. `--from-row` still sat in the 70 s watcher poll. The poll is now inside the --from-row guard; measured 0-1 s.
+   (a) The drill reads the transcript from the measured row's own word_check.words when reaction_log has none, and
+       PAYLOAD says which source it used: "row word_check (item 405 transcription of the reply window)".
+   (b) WER is computed against the scripted line, and a measured reply whose words cannot be read is
+       UNVERIFIED_TEXT - recorded, and explicitly NOT a pass, including its exit code.
+   (c) PROVEN on all four shapes via the new --from-row seam (scores an existing row: no playback, no microphone, no
+       noise in a test run):
+         A words on the row -> transcript "I don't know.", source named, WER 1.0, FAIL, rc 5
+         B no words         -> transcript null, UNVERIFIED_TEXT, rc 5
+         C downgraded row   -> transcript null, FAIL, rc 5, 0-1 s
+         D the review's hole-> transcript null, UNVERIFIED_TEXT, rc 5
+       The real row from item 407 (2026-12-13T10:44:56) carries words "I don't know." and scores the same way, so a
+       human run now reports what was said instead of only that something was.
+   Suites: system python3 412 passed; .venv 404 passed, 2 skipped. Also repaired here: the independent recount in tests
+   was missing the `unmeasurable_no_words` class item 405 introduced, so a live-log reconciliation failed the moment a
+   real downgraded row existed.
+
+410. [ ] THE LANE HAS NO RUN THAT PROVES ITS OWN PIPELINE END TO END
+   WHY THIS IS NEXT. Every mechanism is now individually proven - capture, detector, word check, refusal levels, drill
+   pre-flight, provenance, retraction, annotation, attribution, transcription, rehearsal - but there is no single
+   artefact a reader can open that walks ONE reply from playback event to corpus decision with each gate's verdict
+   visible. Reconstructing it currently means reading NEXT.md and eight scripts. The live log cannot supply it: its one
+   remaining reply row has no turn, so it is refused as corpus material, and the two rows that once "looked right" are
+   retracted with reasons.
+   WHAT "DONE" MEANS.
+     (a) One command produces a chain receipt for a single session: playback (which sink, when), capture (path, clock
+         basis, recorder loss), detector verdict with the bar and the winning term, word check with transcript and
+         speech-band share, the corpus decision (attributed or refused, and WHY), and every retraction/annotation that
+         touches the row.
+     (b) It is produced from the real log and the real captures on disk, not from fixtures, and it states the proof
+         boundary: which links were measured live, which were replayed from the log, and which are unavailable.
+     (c) A reader can answer, from that one receipt, "was this a human reply, and would this lane accept it into its
+         corpus" - and the answer for the 2026-12-13T10:44:56 row must agree with what the day readout already says.
+   REFUTE CONDITION. If the chain receipt disagrees with the day readout on any field about the same row, the receipt is
+   wrong (there is one truth about a row, and the day readout is the older instrument): the disagreement must be reported
+   as a defect, not resolved by preferring the newer file.

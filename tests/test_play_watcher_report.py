@@ -28,7 +28,7 @@ def run_report(log: pathlib.Path) -> dict:
 def recount(rows: list[dict]) -> dict:
     """Independent accounting straight from the rows, with no reference to the report's code."""
     counts = {"reply_measured": 0, "no_audible_speech": 0, "unmeasurable_rig_audio_joined": 0,
-              "unmeasurable_invalid_span": 0, "unclassified": 0}
+              "unmeasurable_invalid_span": 0, "unmeasurable_no_words": 0, "unclassified": 0}
     # The lane's contract (item 374): heartbeat rows are evidence of liveness, never a session. Excluding them here
     # keeps this recount INDEPENDENT rather than conveniently matching the report - the exclusion is part of the
     # stated contract, so the independent version encodes it too.

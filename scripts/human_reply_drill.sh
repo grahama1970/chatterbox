@@ -28,6 +28,7 @@ PLAN_ONLY=0
 SINK=""; SOURCE=""; WAIT=6; WER_MAX=0.30
 LINE="The kettle is on the counter and the tea is ready"
 TURN_ID=""           # item 408: the turn this run answers; without it a measured reply cannot enter the corpus
+FROM_ROW=""          # item 409: score a row that was already measured, without playing anything
 LOG=/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     --wait) WAIT="${2:?}"; shift 2 ;;
     --line) LINE="${2:?}"; shift 2 ;;
     --turn-id) TURN_ID="${2:?}"; shift 2 ;;
+    --from-row) FROM_ROW="${2:?}"; shift 2 ;;
     --log) LOG="${2:?}"; shift 2 ;;
     --wer-max) WER_MAX="${2:?}"; shift 2 ;;
     --plan) PLAN_ONLY=1; shift ;;
@@ -92,7 +94,20 @@ fi
 
 BEFORE=$(mktemp /tmp/hrd-before-XXXX.json)
 python3 "$HERE/play_watcher.py" --report --log "$LOG" > "$BEFORE" 2>/dev/null || true
-ROWS_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+if [[ -n "$FROM_ROW" ]]; then
+  # Score that row and everything after it, and play nothing: the point is to judge a measurement that already
+  # happened (and it is the only way the scoring path can be tested without making noise in a test run).
+  ROWS_BEFORE=$(python3 - "$LOG" "$FROM_ROW" <<'PYROW'
+import json, sys
+log, at = sys.argv[1], sys.argv[2]
+rows = [json.loads(l) for l in open(log) if l.strip()]
+idx = next((i for i, r in enumerate(rows) if str(r.get("at", "")) >= at), max(0, len(rows) - 1))
+print(idx)
+PYROW
+)
+else
+  ROWS_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+fi
 
 # The scripted line becomes the reference for the score stored on the row (item 363).
 export CHATTERBOX_REFERENCE_TEXT="$LINE"
@@ -110,6 +125,9 @@ if [[ "$PLAN_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ -n "$FROM_ROW" ]]; then
+  echo "  (--from-row: scoring the row at $FROM_ROW; nothing is played and the pre-flight is skipped)"
+else
 # Item 393: verify the microphone from the unit's OWN last capture before spending a human run. This never opens a
 # second stream (a second parec beside the unit gets near-silence), and it refuses before the prompt appears.
 python3 "$HERE/drill_preflight.py" --log "$LOG"
@@ -150,15 +168,20 @@ echo "================================================================"
 for i in $(seq "$WAIT" -1 1); do printf '\r  ...%2ds ' "$i"; sleep 1; done
 printf '\r  listening window closed   \n'
 
+fi
 # WAIT FOR THE ROW, do not guess how long the watcher needs. A fixed 14 s sleep read the log before the row
 # existed (measured 2026-12-12: the drill reported "the watcher wrote no row" while the very next report showed
 # it). Poll for growth, with a bounded ceiling so a broken watcher still ends the drill.
+if [[ -n "$FROM_ROW" ]]; then
+  echo "  (--from-row: the row already exists; not waiting for the watcher)"
+else
 echo "waiting for the watcher to write its row (up to 70s)..."
 for _ in $(seq 1 70); do
   now=$(wc -l < "$LOG" 2>/dev/null || echo 0)
   [[ "$now" -gt "$ROWS_BEFORE" ]] && break
   sleep 1
 done
+fi
 
 python3 - "$LOG" "$ROWS_BEFORE" "$LINE" "$WER_MAX" "$BEFORE" "$HERE" "$TURN_ID" "$RENDER" <<'PY'
 import json, sys, pathlib, subprocess, re
@@ -213,13 +236,35 @@ if tid:
             if r.get("turn_id") == tid:
                 transcript = (r.get("next_turn") or {}).get("transcript")
                 break
+# Item 409: the reaction_log lookup above only answers for a corpus row. A watcher-captured reply is not stored there, so
+# this drill used to score transcript=None - WER None - and read PASS purely because *a* reply existed, without ever
+# knowing what was said. The word check added in item 405 already holds the words on the row itself.
+transcript_source = "reaction_log (corpus row)" if transcript else None
+wc = row.get("word_check") or {}
+if transcript is None:
+    # The refusal is checked FIRST: a row the word check rejected must never lend its words as a reply transcript,
+    # whatever its classification field says afterwards (review finding: a row carrying both downgraded_from and
+    # reply_measured used to take the branch below and hand over the rejected words).
+    if row.get("downgraded_from"):
+        transcript_source = None
+    elif cls == "reply_measured" and wc.get("verdict") == "SPEECH" and (wc.get("words") or "").strip():
+        transcript = wc["words"].strip()
+        transcript_source = "row word_check (item 405 transcription of the reply window)"
+    elif False:
+        # Refute condition (item 409): words produced while REJECTING a candidate must never be offered as a reply
+        # transcript - that would reuse the same evidence for the opposite claim.
+        transcript_source = None
+        wc_refused_words = (wc.get("words") or "").strip()
+    else:
+        wc_refused_words = None
 score = round(wer(line, transcript), 3) if transcript else None
 
 payload = {"row": {"at": row.get("at"), "reply_classification": cls, "gap_s": gap,
                    "playbacks_in_session": row.get("playbacks_in_session"),
                    "clock_measured": row.get("clock_measured"),
                    "recorder_lost_s": row.get("recorder_lost_s")},
-           "scripted_line": line, "transcript": transcript, "wer": score, "wer_max": wer_max}
+           "scripted_line": line, "transcript": transcript, "transcript_source": transcript_source,
+           "wer": score, "wer_max": wer_max}
 # Item 392: item 391 can report a dead input (input_dead_or_muted / rig_problem). The drill predates it and used to
 # report that as "the watcher did not measure a reply", which blames the speaker for a muted microphone. This verdict
 # is only ever reached when there is NO measured reply, so it cannot hide a pass.
@@ -243,7 +288,18 @@ if rig and cls != "reply_measured":
 ok = cls == "reply_measured"
 if score is not None:
     ok = ok and score <= wer_max
-payload["verdict"] = "PASS" if ok else "FAIL"
+if ok and transcript is None:
+    # Item 409(b): a reply whose words could not be read is NOT a pass - and that includes its EXIT CODE, or a caller
+    # reading rc would be told this run succeeded (review finding: the payload said UNVERIFIED_TEXT while the drill
+    # still exited 0).
+    ok = False
+    payload["verdict"] = "UNVERIFIED_TEXT"
+    payload["why"] = ("a reply was measured but its words could not be read, so nothing can be said about WHAT was "
+                      "said - this run is recorded, and it is not a pass")
+elif ok:
+    payload["verdict"] = "PASS"
+else:
+    payload["verdict"] = "FAIL"
 if cls != "reply_measured":
     payload["why"] = (f"classification is {cls!r}: the watcher did not measure a reply "
                       f"(see every row it wrote above for the reason it gave)")
