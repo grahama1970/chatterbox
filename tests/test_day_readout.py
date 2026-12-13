@@ -360,3 +360,50 @@ def test_agreeing_readers_do_not_fire_on_the_live_log():
     report, _cmd = dr.run_report(log, live["boundary_at"])
     assert dr.liveness_disagreements(live, report.get("window") or {}) == [], (
         live.get("boundary_at"), report["window"].get("liveness_recording_from"))
+
+
+def test_an_unreadable_unit_is_a_named_problem_not_an_empty_block(tmp_path):
+    """Item 384: {} or {"error": ...} used to read like a healthy unit with no restarts."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+        row("2026-12-12T18:31:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    rc = dr.main(["--log", str(log), "--out-dir", str(out), "--json"])
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert "readable" in receipt["unit"], receipt["unit"]          # stated either way, never absent
+    if receipt["unit"]["readable"] is False:
+        assert rc == 2, "an unreadable unit must demote the receipt"
+        assert any("could not be read" in p for p in receipt["soundness"]["problems"]), receipt["soundness"]
+
+
+def test_the_producer_is_admitted_unknown_rather_than_guessed(tmp_path):
+    """The refute condition: a producer must be verified or UNDETERMINED - never a pid that merely exists."""
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+    ])
+    out = tmp_path / "out"
+    assert dr.main(["--log", str(log), "--out-dir", str(out)]) in (0, 2)
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    prod = receipt["producer"]
+    assert prod["state"] in ("unit_writes_log", "UNDETERMINED"), prod
+    if prod["state"] == "UNDETERMINED":
+        assert prod["reason"], prod                                # an unknown always explains itself
+
+
+def test_a_missing_unit_cannot_read_as_no_restarts(tmp_path, monkeypatch):
+    """A systemctl that fails must not yield a receipt that looks healthy."""
+    monkeypatch.setattr(dr, "unit_state", lambda: {"readable": False, "error": "systemctl rc=1 with no output"})
+    log = write_log(tmp_path / "w.jsonl", [
+        row("2026-12-12T18:00:00-05:00", heartbeat=True, heartbeat_s=60.0),
+        row("2026-12-12T18:30:00-05:00"),
+        row("2026-12-12T18:31:00-05:00", heartbeat=True, heartbeat_s=60.0),
+    ])
+    out = tmp_path / "out"
+    rc = dr.main(["--log", str(log), "--out-dir", str(out)])
+    receipt = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert rc == 2, receipt["soundness"]
+    assert receipt["producer"]["state"] == "UNDETERMINED", receipt["producer"]
+    assert "cannot speak to" in " ".join(receipt["soundness"]["problems"]), receipt["soundness"]

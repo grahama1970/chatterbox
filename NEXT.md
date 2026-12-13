@@ -14372,7 +14372,7 @@ t
        (18:45:26 / first_heartbeat_row on both sides), the check does not fire, and the receipt stays sound (exit 0).
    Lane suite: 356 passed.
 
-384. [ ] THE RECEIPT MUST NOT DEPEND ON THE UNIT'S MOOD
+384. [x] THE RECEIPT MUST NOT DEPEND ON THE UNIT'S MOOD
    WHY THIS IS NEXT. day_readout.py embeds unit_state() (systemctl --user show ...) in every receipt, and item 382
    made unit restarts a reported number. But the receipt is written for a LOG - which may have come from a run that
    ended hours ago, or from a scratch watcher started by hand. Nothing says whether the live unit is even the
@@ -14389,6 +14389,37 @@ t
    REFUTE CONDITION. If naming the producer can be satisfied by guessing (matching a pid that happens to exist),
    the field must say UNDETERMINED rather than name a process it did not verify - a wrong producer is worse than an
    admitted unknown.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-384-receipt.json, verdict captured).
+   (a) unit_state() now states readability (readable true/false, LoadState, the error text), and producer() states the
+       relationship: "unit_writes_log" only when the unit's MainPID verifiably holds this log open (via
+       /proc/<pid>/fd), otherwise UNDETERMINED with a reason. The receipt carries both blocks.
+   (b) An unreadable unit is a NAMED soundness problem and exits 2 - it can no longer read as "no restarts".
+   (c) Proven in three states on the live log:
+       - unit running: readable true, ActiveState active, NRestarts 0, producer UNDETERMINED ("does not currently
+         hold this log open; an append-and-close writer holds no descriptor between writes") - the honest answer,
+         not a guess; receipt sound (rc 0).
+       - broken systemctl (a PATH stub exiting 1): readable false, producer UNDETERMINED, rc 2 with the problem
+         "the live unit could not be read (systemctl rc=1 with no output ...)".
+       - unit stopped: ActiveState failed, MainPID 0, producer UNDETERMINED ("the unit is not running ... so no live
+         process writes this log") - the log is still judgeable, rc 0.
+   Refute condition held: producer() names a pid only inside the branch where it verified the descriptor; every
+   other path says UNDETERMINED with a reason. Lane suite: 359 passed.
+
+385. [ ] A RESTART'S MARKER MUST SAY WHAT IT INHERITED
+   WHY THIS IS NEXT. Item 380's marker records beat_interval_s and version, and item 382 counts restarts from it.
+   But a restart today inherits nothing explicitly: the report's per-gap tolerance comes from the beat era of the gap
+   (item 379) and the watermark from the last beat, both RECONSTRUCTED from rows. If an operator changes
+   CHATTERBOX_HEARTBEAT_S, the log carries two eras and nothing announces the change - a reader has to notice the
+   interval field came back different.
+   WHAT "DONE" MEANS.
+     (a) The marker states the interval it is STARTING with, and whether that differs from the interval the previous
+         era used (with the previous value and the row it came from).
+     (b) The report lists interval CHANGES as events (from -> to at a timestamp), so a cadence change is visible
+         without diffing heartbeat rows by hand.
+     (c) Proven on a synthetic log with two eras (60 s then 300 s): the report names the change and the gap tolerance
+         applied either side of it, and the live log shows the one real era change (300 -> 60 at 18:58:29).
+   REFUTE CONDITION. If reporting a change needs the report to trust the marker's claim over the beats themselves,
+   the beats win and the disagreement is named - a marker must never override measured cadence.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE

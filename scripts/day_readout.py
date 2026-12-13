@@ -28,19 +28,66 @@ SCHEMA = "chatterbox.day_readout.v1"
 
 
 def unit_state() -> dict:
-    """Best-effort unit facts. Missing systemd is not an error: the receipt says so rather than guessing."""
-    out: dict = {}
+    """Best-effort unit facts, with READABILITY stated.
+
+    Item 384: an unreadable unit used to come back as {} or {"error": ...}, which reads like a healthy unit with no
+    restarts. Now the block carries readable: true/false, so a receipt can never imply "no restarts" from a source
+    it could not read.
+    """
+    out: dict = {"readable": False}
     try:
         q = subprocess.run(
             ["systemctl", "--user", "show", "chatterbox-play-watcher.service",
-             "-p", "ActiveState", "-p", "NRestarts", "-p", "MainPID"],
+             "-p", "ActiveState", "-p", "NRestarts", "-p", "MainPID", "-p", "LoadState"],
             capture_output=True, text=True, timeout=10)
         for line in q.stdout.splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
                 out[k] = v
+        out["readable"] = bool(q.stdout.strip()) and q.returncode == 0
+        if not out["readable"]:
+            out["error"] = f"systemctl rc={q.returncode} with no output: {q.stderr.strip()[:200]}"
     except Exception as exc:                                     # systemd absent, or not a user session
         out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def producer(log: pathlib.Path, unit: dict) -> dict:
+    """Item 384: is the live unit the process that writes THIS log, and can that even be determined?
+
+    An append-and-close writer holds no descriptor between writes, so an fd check can prove the unit writes the log
+    but a negative proves nothing. The honest answers are therefore verified / UNDETERMINED, never a guess: a wrong
+    producer is worse than an admitted unknown (the item's refute condition).
+    """
+    pid = str(unit.get("MainPID") or "0")
+    out = {"unit_main_pid": pid if pid != "0" else None, "log": str(log),
+           "state": "UNDETERMINED",
+           "reason": "the unit is unreadable, so no producer can be named"
+           if not unit.get("readable") else ""}
+    if not unit.get("readable"):
+        return out
+    if pid in ("", "0"):
+        out["reason"] = "the unit is not running (MainPID 0), so no live process writes this log"
+        return out
+    try:
+        target = str(pathlib.Path(log).resolve())
+        held = []
+        for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                if str(pathlib.Path(os.readlink(fd)).resolve()) == target:
+                    held.append(fd.name)
+            except OSError:
+                continue
+        if held:
+            out.update(state="unit_writes_log", descriptor=held[0],
+                       reason="the unit's MainPID holds this log open")
+        else:
+            # Honest negative: append-and-close means no descriptor exists between writes.
+            out.update(state="UNDETERMINED",
+                       reason="the unit is running and does not currently hold this log open; an append-and-close "
+                              "writer holds no descriptor between writes, so this cannot be decided")
+    except OSError as exc:
+        out.update(state="UNDETERMINED", reason=f"could not inspect /proc/{pid}/fd: {exc}")
     return out
 
 
@@ -188,9 +235,17 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
     else:
         scope_source = "explicit"
     report, command = run_report(log, since)
+    unit = unit_state()
+    prod = producer(log, unit)
     sound = soundness(report)
     window = report.get("window") or {}
     # Compare the two readers AFTER the report exists; disagreements can only add problems.
+    if not unit.get("readable"):
+        # An unreadable unit must be a NAMED problem: otherwise an empty block reads as "no restarts".
+        sound["problems"] = list(sound.get("problems") or []) + [
+            f"the live unit could not be read ({unit.get('error') or 'no output'}): this receipt cannot speak to "
+            f"its ActiveState or NRestarts, and restarts below come from the log's markers, not from systemd"]
+        sound["ok"] = False
     disagreements = liveness_disagreements(live, window)
     if disagreements:
         sound["problems"] = list(sound.get("problems") or []) + disagreements
@@ -204,8 +259,10 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "since": since,
         "since_source": scope_source,
         "liveness": live,
-        # The live unit is NOT the process that wrote the log (F4): say which one this is.
-        "unit": unit_state(),
+        # The live unit is NOT necessarily the process that wrote the log (F4): say which one this is, and whether
+        # the relationship could be determined at all (item 384).
+        "unit": unit,
+        "producer": prod,
         "unit_describes": "live unit state at write time, not the producer of this log",
         "window_class": window_class(span, known=window.get("known") is not False),
         "window": window,
