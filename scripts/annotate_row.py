@@ -25,6 +25,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--verdict", required=True, choices=["HUMAN_REPLY", "RENDER_OR_RIG", "UNKNOWN"])
     ap.add_argument("--evidence", required=True, help="JSON object with the measurements behind the verdict")
     ap.add_argument("--reason", required=True)
+    ap.add_argument("--turn-id", help="the turn this row answered (makes it attributable corpus material)")
     ap.add_argument("--by", default="annotate_row.py")
     ap.add_argument("--execute", action="store_true")
     a = ap.parse_args(argv)
@@ -52,6 +53,7 @@ def main(argv: list[str]) -> int:
            "attempt": None, "playbacks_in_session": None,
            "reply_classification": "annotation", "annotates_at": a.at,
            "verdict": a.verdict, "evidence": evidence, "reason": a.reason, "annotated_by": a.by,
+           **({"turn_id": a.turn_id} if a.turn_id else {}),
            # what the annotated row said, so the annotation cannot be read apart from its subject
            "annotated_row": {k: target.get(k) for k in ("reply_classification", "gap_s", "capture") if target.get(k) is not None}}
     print(json.dumps(row, indent=2))

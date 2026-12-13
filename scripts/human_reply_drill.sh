@@ -27,6 +27,7 @@ RENDER=""            # resolved below: explicit, env, canonical path, or synthes
 PLAN_ONLY=0
 SINK=""; SOURCE=""; WAIT=6; WER_MAX=0.30
 LINE="The kettle is on the counter and the tea is ready"
+TURN_ID=""           # item 408: the turn this run answers; without it a measured reply cannot enter the corpus
 LOG=/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl
 
 while [[ $# -gt 0 ]]; do
@@ -36,6 +37,7 @@ while [[ $# -gt 0 ]]; do
     --render) RENDER="${2:?}"; shift 2 ;;
     --wait) WAIT="${2:?}"; shift 2 ;;
     --line) LINE="${2:?}"; shift 2 ;;
+    --turn-id) TURN_ID="${2:?}"; shift 2 ;;
     --log) LOG="${2:?}"; shift 2 ;;
     --wer-max) WER_MAX="${2:?}"; shift 2 ;;
     --plan) PLAN_ONLY=1; shift ;;
@@ -158,10 +160,12 @@ for _ in $(seq 1 70); do
   sleep 1
 done
 
-python3 - "$LOG" "$ROWS_BEFORE" "$LINE" "$WER_MAX" "$BEFORE" "$HERE" <<'PY'
+python3 - "$LOG" "$ROWS_BEFORE" "$LINE" "$WER_MAX" "$BEFORE" "$HERE" "$TURN_ID" "$RENDER" <<'PY'
 import json, sys, pathlib, subprocess, re
 
 log, rows_before, line, wer_max, before_path, here = sys.argv[1:7]
+turn_id = (sys.argv[7] if len(sys.argv) > 7 else "") or ""
+render_path = (sys.argv[8] if len(sys.argv) > 8 else "") or ""
 rows_before = int(rows_before or 0)
 wer_max = float(wer_max)
 
@@ -211,7 +215,7 @@ if tid:
                 break
 score = round(wer(line, transcript), 3) if transcript else None
 
-payload = {"row": {"reply_classification": cls, "gap_s": gap,
+payload = {"row": {"at": row.get("at"), "reply_classification": cls, "gap_s": gap,
                    "playbacks_in_session": row.get("playbacks_in_session"),
                    "clock_measured": row.get("clock_measured"),
                    "recorder_lost_s": row.get("recorder_lost_s")},
@@ -243,6 +247,22 @@ payload["verdict"] = "PASS" if ok else "FAIL"
 if cls != "reply_measured":
     payload["why"] = (f"classification is {cls!r}: the watcher did not measure a reply "
                       f"(see every row it wrote above for the reason it gave)")
+# Item 408: a measured reply that nobody can attribute is not corpus material. When the operator names the turn this
+# run answers, append an annotation carrying that turn - never edit the row, and never invent a turn.
+if turn_id and cls == "reply_measured" and row.get("at"):
+    q = subprocess.run([sys.executable, str(pathlib.Path(here, "annotate_row.py")),
+                        "--log", log, "--at", row["at"], "--verdict", "HUMAN_REPLY", "--turn-id", turn_id,
+                        "--evidence", json.dumps({"drill": True, "scripted_line": line, "render": render_path,
+                                                  "gap_s": gap, "wer": score}),
+                        "--reason", f"the drill played turn {turn_id}'s prompt and this reply follows it in the same capture",
+                        "--execute"], capture_output=True, text=True)
+    payload["attribution"] = ({"turn_id": turn_id, "annotated": q.returncode == 0,
+                               "detail": (q.stderr or "").strip()[-200:]})
+elif cls == "reply_measured":
+    payload["attribution"] = {"turn_id": None, "annotated": False,
+                              "detail": "no --turn-id given: this reply is reported but is NOT corpus material (item 408)"}
+
+print(json.dumps(payload, indent=2))
 print(json.dumps(payload, indent=2))
 
 before = json.loads(pathlib.Path(before_path).read_text()) if pathlib.Path(before_path).is_file() else {}

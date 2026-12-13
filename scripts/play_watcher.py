@@ -970,21 +970,48 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # cannot be attributed to anyone or to any playback, and the live log contains exactly that case
     # (2026-12-12T18:17:01, turn_id null, clock_measured false, rms 0.0073). Counting it as a human reply would
     # be the same defect as calling an unexercised unit a zero rate.
+    # Item 408: attribution was IMPOSSIBLE BY CONSTRUCTION - the rule required `turn_id AND clock_measured`, while
+    # clock_facts() reports clock_measured False for every watcher capture (a marker cannot be played into a live
+    # conversation). So `attributed` could never leave zero, however carefully a run was performed. What attribution
+    # actually needs is that the reply is tied to a KNOWN TURN and positioned against that turn's playback; the clock
+    # basis is a separate, honestly-reported fact. A turn is known when the row carries turn_id, or when an annotation
+    # (item 407) names the row and the turn the drill played.
+    annotated_turn = {}
+    for r in annotation_rows:
+        at_r, tid_r = str(r.get("annotates_at")), r.get("turn_id")
+        if at_r and tid_r:
+            annotated_turn[at_r] = tid_r
+    def _turn_of(r: dict) -> str | None:
+        return r.get("turn_id") or annotated_turn.get(str(r.get("at")))
+    def _positioned(r: dict) -> bool:
+        # the reply must sit against a known playback end in the same capture, not float in an unattributed window
+        return r.get("playback_end_s") is not None and r.get("gap_s") is not None
     unattributed = sum(1 for r in rows
                        if r.get("reply_classification") == "reply_measured"
-                       and not (r.get("turn_id") and r.get("clock_measured")))
+                       and not (_turn_of(r) and _positioned(r)))
     attributed = reply_measured - unattributed
     human_replies = {
         "attributed_to_a_known_playback": attributed,
         "classified_reply_rows": reply_measured,
         "rows_without_provenance": unattributed,
+        # Item 408 (review finding): the statement must describe the rule the code ACTUALLY applies. It used to say
+        # "no row yet carries both a turn_id and a measured clock" even when the count was nonzero, which described a
+        # rule that had been replaced - a stale sentence is the same defect as a stale number.
         "statement": (
-            "ZERO human replies attributed - no row yet carries both a turn_id and a measured clock, so nothing "
-            "can be tied to a person or to a specific playback" if not attributed else
-            f"{attributed} reply/replies attributed to a known playback"),
+            ("ZERO replies attributed - no reply_measured row carries both a turn and a playback position, so nothing "
+             "can be tied to a specific playback; unattributed rows are reported and refused as corpus material")
+            if not attributed else
+            (f"{attributed} reply/replies attributed to a known playback (turn + playback position in the same "
+             f"capture; the clock is capture-relative, not marker-calibrated)")),
+        "corpus_eligible": attributed,
+        "corpus_rule": ("only an attributed row is corpus material: a reply with no turn and no playback position "
+                        "cannot be tied to what it answered, so it is reported and refused"),
+        "clock_basis": ("capture-relative: the watcher cannot play a marker into a live conversation, so a row's "
+                        "position is measured against the playback event inside its own capture, not against a "
+                        "marker-calibrated clock"),
         "note": (None if not unattributed else
-                 f"{unattributed} row(s) are classified reply_measured but carry no turn_id and no clock: "
-                 f"the detector fired, attribution did not"),
+                 f"{unattributed} row(s) are classified reply_measured but carry no turn and no playback position: "
+                 f"the detector fired, attribution did not - these are NOT corpus material"),
     }
 
     print(json.dumps({

@@ -15232,7 +15232,7 @@ t
    KeyError the moment a real log carried the new classes.
    Suites: system python3 406 passed; .venv 398 passed, 2 skipped.
 
-408. [ ] A REPLY NOBODY CAN ATTRIBUTE IS NOT A CORPUS ROW
+408. [x] A REPLY NOBODY CAN ATTRIBUTE IS NOT A CORPUS ROW
    WHY THIS IS NEXT, with the exact evidence. The regenerated day receipt still says, in its own words:
        human_replies: attributed_to_a_known_playback 0 | classified_reply_rows 1 | rows_without_provenance 1
        "ZERO human replies attributed - no row carries both a turn_id and a measured clock, so nothing can be tied to a
@@ -15251,3 +15251,43 @@ t
    REFUTE CONDITION. If attribution cannot be established without a human present for a clock measurement, the item must
    say exactly which field is unavailable and why, and the corpus rule becomes "attributed rows only" - never a silent
    upgrade of an unattributed row into corpus material.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-408b-receipt.json, verdict
+   captured). The FIRST review said FAIL on one real finding: the nonzero statement still described the rule that had
+   been replaced. A stale sentence is the same defect as a stale number, so both branches now derive from the
+   implemented rule and the test asserts the CONTRACT (zero; turn; playback position; corpus material; and explicitly
+   NOT "measured clock") instead of a phrase.
+   (a) THE ROOT CAUSE, which is why this item existed: attribution required `turn_id AND clock_measured`, while
+       clock_facts() returns clock_measured False for EVERY watcher capture (a marker cannot be played into a live
+       conversation). Attributed was therefore pinned at zero by construction, however carefully a run was performed.
+   (b) THE RULE NOW: a reply_measured row is attributed when it is tied to a KNOWN TURN (its own turn_id, or an
+       annotation naming the row and the turn) AND positioned against a known playback (playback_end_s and gap_s in the
+       same capture). Unattributed rows are named as NOT corpus material, and corpus_eligible is reported beside them.
+       The clock basis is stated as capture-relative - attribution does not upgrade it to marker-calibrated.
+   (c) PROVEN. Scratch log: a positioned reply with no turn -> attributed 0, without_provenance 1, corpus_eligible 0;
+       after `annotate_row.py --turn-id turn-408` -> attributed 1, without_provenance 0, corpus_eligible 1, statement
+       "1 reply/replies attributed to a known playback (turn + playback position...)". The DRILL carries --turn-id and
+       appends that annotation; a live drill-shaped run on a scratch log wrote exactly that annotation row
+       (reply_classification annotation, turn_id turn-408, annotates_at the reply row) and the receipt read it back.
+       PROOF BOUNDARY, stated: that run's reply row was synthesized for the test, not a human voice - it proves the
+       attribution path, not a person. Without --turn-id the drill says the reply "is NOT corpus material".
+   (d) THE LIVE STATE, unchanged and honest: attributed 0, classified 1, without_provenance 1, corpus_eligible 0. The
+       item-407 row has no turn, so it is reported and refused rather than upgraded.
+   Suites: system python3 409 passed; .venv 401 passed, 2 skipped. Also confirmed the unit is enabled at boot with
+   linger on, so a reboot does not silently stop the corpus.
+
+409. [ ] THE DRILL CAN SEE THAT A REPLY HAPPENED BUT NOT WHAT WAS SAID
+   WHY THIS IS NEXT, with the evidence. The drill scores a run by comparing the scripted line against a transcript it
+   reads back through reaction_log by turn id. But a watcher-captured reply is not stored there: for the row examined in
+   item 407 the drill would score transcript=None, so WER is None and the run reads PASS purely because a reply existed.
+   Meanwhile the word check added in item 405 DOES have the words - it stores them on the row (word_check.words). The
+   drill simply never reads them.
+   WHAT "DONE" MEANS.
+     (a) The drill reads the transcript from the measured row's own word_check.words when reaction_log has none, and
+         says which source it used.
+     (b) WER is computed against the scripted line and a run cannot read PASS on a reply whose words it could not read:
+         an unreadable transcript is reported as such (UNVERIFIED_TEXT), not as a silent pass.
+     (c) Proven on the row that already exists (2026-12-13T10:44:56, word_check words "I don't know."): the drill
+         reports the transcript, its source, and a WER against whatever line is passed - without inventing a match.
+   REFUTE CONDITION. If the stored words came from the word check's own downgrade path (a candidate rejected as
+   unmeasurable_no_words), they must NOT be offered as a reply transcript: a transcript attached to a row that was not
+   counted as a reply would be evidence reused for the opposite claim.

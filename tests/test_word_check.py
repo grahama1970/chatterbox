@@ -126,3 +126,57 @@ def test_an_annotation_adds_evidence_without_moving_a_count(tmp_path):
                           "--verdict", "UNKNOWN", "--evidence", "not json", "--reason", "x"],
                          capture_output=True, text=True)
     assert bad.returncode == 4, bad.stderr
+
+
+def _report(log):
+    import json, subprocess
+    q = subprocess.run([sys.executable, str(ROOT / "scripts" / "play_watcher.py"), "--report", "--log", str(log)],
+                       capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+    return json.loads(q.stdout)
+
+
+def test_a_reply_with_no_turn_is_not_corpus_material(tmp_path):
+    """Item 408: attribution used to be impossible by construction (it required clock_measured, which is always False),
+    so `attributed` could never leave zero however careful a run was. A reply is attributable when it is tied to a
+    KNOWN TURN and positioned against that turn's playback."""
+    import json
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"at": "2026-12-13T11:00:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+                               "reply_classification": "reply_measured", "gap_s": 1.9, "playback_end_s": 5.4,
+                               "clock_measured": False, "turn_id": None}) + "\n")
+    h = _report(log)["human_replies"]
+    assert h["classified_reply_rows"] == 1
+    assert h["attributed_to_a_known_playback"] == 0
+    assert h["rows_without_provenance"] == 1
+    assert h["corpus_eligible"] == 0
+    assert "NOT corpus material" in h["note"]
+
+
+def test_naming_the_turn_makes_it_attributable(tmp_path):
+    import json, subprocess
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"at": "2026-12-13T11:00:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+                               "reply_classification": "reply_measured", "gap_s": 1.9, "playback_end_s": 5.4,
+                               "clock_measured": False, "turn_id": None}) + "\n")
+    q = subprocess.run([sys.executable, str(ROOT / "scripts" / "annotate_row.py"), "--log", str(log),
+                        "--at", "2026-12-13T11:00:00-05:00", "--verdict", "HUMAN_REPLY", "--turn-id", "turn-abc",
+                        "--evidence", '{"drill": true}', "--reason", "the drill played this turn", "--execute"],
+                       capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+    h = _report(log)["human_replies"]
+    assert h["attributed_to_a_known_playback"] == 1
+    assert h["rows_without_provenance"] == 0
+    assert h["corpus_eligible"] == 1
+
+
+def test_a_turn_without_a_playback_position_is_still_not_attributable(tmp_path):
+    """A turn id alone is not attribution: the reply must also sit against a known playback in its own capture."""
+    import json
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"at": "2026-12-13T11:00:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+                               "reply_classification": "reply_measured", "gap_s": None, "playback_end_s": None,
+                               "clock_measured": False, "turn_id": "turn-abc"}) + "\n")
+    h = _report(log)["human_replies"]
+    assert h["attributed_to_a_known_playback"] == 0, h
+    assert h["corpus_eligible"] == 0

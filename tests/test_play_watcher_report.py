@@ -211,10 +211,17 @@ def test_a_row_without_a_timestamp_makes_the_window_unknown(tmp_path, capsys):
 
 
 def test_zero_human_replies_is_stated_as_zero_not_left_blank(tmp_path, capsys):
+    """Assert the CONTRACT, not a phrase: the statement must say zero, name what attribution now requires (a turn and a
+    playback position), and refuse unattributed rows as corpus material. Pinning exact wording is what let a stale
+    sentence survive a rule change (item 408 review finding)."""
     _, out = report_out([_row()], tmp_path, capsys)
     human = out["human_replies"]
     assert human["attributed_to_a_known_playback"] == 0
-    assert "ZERO human replies" in human["statement"]
+    stmt = human["statement"].lower()
+    assert "zero" in stmt
+    assert "turn" in stmt and "playback position" in stmt
+    assert "corpus material" in stmt
+    assert "measured clock" not in stmt, "the statement must not describe the rule that was replaced"
 
 
 def test_a_detector_firing_without_provenance_is_not_counted_as_a_person(tmp_path, capsys):
@@ -229,11 +236,18 @@ def test_a_detector_firing_without_provenance_is_not_counted_as_a_person(tmp_pat
     assert "attribution did not" in human["note"]
 
 
-def test_an_attributed_reply_is_counted_when_both_facts_are_present(tmp_path, capsys):
+def test_an_attributed_reply_needs_a_turn_and_a_playback_position_not_a_marker_clock(tmp_path, capsys):
+    """Item 408. This test used to require `turn_id AND clock_measured`, and clock_measured is False for EVERY watcher
+    capture (a marker cannot be played into a live conversation), so the attributed count was structurally pinned at
+    zero. Attribution needs the reply tied to a turn and positioned against that turn's playback; the clock basis is
+    reported separately and honestly."""
     rows = [_row(reply_classification="reply_measured", reaction_present=True,
-                 turn_id="turn-abc", clock_measured=True)]
+                 turn_id="turn-abc", clock_measured=False, playback_end_s=2.6, gap_s=1.4)]
     _, out = report_out(rows, tmp_path, capsys)
     assert out["human_replies"]["attributed_to_a_known_playback"] == 1
+    assert out["human_replies"]["corpus_eligible"] == 1
+    # and the clock basis is not quietly upgraded by attribution
+    assert "capture-relative" in out["human_replies"]["clock_basis"]
 
 
 # --- item 374: heartbeat rows, and the silence they attribute ----------------------------------------------
