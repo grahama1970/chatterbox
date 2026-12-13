@@ -593,7 +593,8 @@ def test_a_session_ends_only_when_a_stream_it_counted_ends():
     been recorded. The refute condition held: the span was an artefact of the COMPUTATION, not of a late start."""
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
     assert "counted_inputs" in src
-    assert "ignoring end of uncounted stream" in src
+    # item 422 renamed the log line while generalising the guard; the behaviour it names is what matters
+    assert "not closing on unattributable stream end" in src
     # the remove branch must consult the set before closing the session
     remove_block = src.split('elif "\'remove\'" in line and capture is not None:', 1)[1][:600]
     assert "counted_inputs" in remove_block, remove_block[:300]
@@ -630,3 +631,34 @@ def test_capture_seconds_reports_real_audio_length(tmp_path):
         w.writeframes(b"\x00\x00" * 16000)          # exactly 1 s
     assert abs(play_watcher._capture_seconds(p) - 1.0) < 0.01
     assert play_watcher._capture_seconds(tmp_path / "missing.wav") != play_watcher._capture_seconds(tmp_path / "missing.wav")
+
+
+def test_a_remove_never_closes_a_session_it_cannot_be_attributed_to():
+    """Item 422: the item-419 guard was `if removed and counted_inputs and removed not in counted_inputs`, so when no id
+    had been resolved (or the line carried none) ANY removal still closed the session - the same early close 419 fixed,
+    reachable through the hole. The decision is now a pure function with four shapes."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher as w
+
+    # 1. the counted prompt stream ends -> the session ends
+    assert w.session_end_decision("1354067", {"1354067"}) == "close"
+    # 2. a stream that was never counted (synthesizer, other sink) -> ignored (item 419)
+    assert w.session_end_decision("1359999", {"1354067"}) == "ignore"
+    # 3. no id on the line -> cannot attribute -> ignored (this was the hole)
+    assert w.session_end_decision("", {"1354067"}) == "ignore"
+    # 4. no id was ever resolved for this session -> nothing can be attributed -> ignored (this was the hole)
+    assert w.session_end_decision("1354067", set()) == "ignore"
+    assert w.session_end_decision("", set()) == "ignore"
+
+
+def test_the_bound_exists_so_failing_closed_cannot_hold_the_microphone_open():
+    """Item 422's refute condition: an unbounded capture that keeps the mic open is worse than an early close. The bound
+    must exist, be enforced every iteration, and record that IT ended the session."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "MAX_SESSION_S" in src
+    assert "(time.time() - capture.spawned) >= MAX_SESSION_S" in src
+    assert 'ended_by="session_bound"' in src
+    # and the row carries which mechanism ended it
+    assert '"ended_by": ended_by' in src
+    assert 'ended_by: str = "counted_stream_end"' in src

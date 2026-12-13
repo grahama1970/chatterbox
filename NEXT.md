@@ -15789,7 +15789,7 @@ t
    above was taken.
    Suites: system python3 444 passed; .venv 436 passed, 2 skipped; tests/test_play_watcher_report.py 36 passed.
 
-422. [ ] A SESSION CAN STILL BE CLOSED BY A STREAM IT NEVER COUNTED
+422. [x] A SESSION CAN STILL BE CLOSED BY A STREAM IT NEVER COUNTED
    WHY THIS IS NEXT. The reviewer of item 419 found it while passing that item, and it is a fail-open in the same branch
    421 touched: the guard is `if removed and counted_inputs and removed not in counted_inputs`. If `counted_inputs` is
    empty (the input id could not be resolved) or the 'remove' line carries no id, ANY removal still closes the session -
@@ -15805,3 +15805,35 @@ t
    REFUTE CONDITION. If failing closed would leave a capture running indefinitely on a machine where sink-input ids are
    routinely unresolvable, the item must name the bound that closes it and prove that bound fires - an unbounded capture
    that holds the microphone open is worse than an early close.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-422-receipt.json, verdict captured).
+   (a) The hole is stated as fact by a pure function rather than by prose: `session_end_decision(removed, counted_inputs)`
+       returns "close" ONLY when removed is non-empty AND counted_inputs is non-empty AND removed is in it. All four
+       shapes are unit-tested: counted id -> close; uncounted id -> ignore (419); empty id -> ignore (was the hole);
+       empty counted_inputs -> ignore for both id shapes (was the hole).
+   (b) Fail-closed with a named bound, and the row says which mechanism ended the session:
+         ended_by "counted_stream_end"  - a stream this session counted ended
+         ended_by "session_bound"       - MAX_SESSION_S (120 s) fired; the session ended by the bound, not by a stream
+       The bound is checked on EVERY loop iteration against `capture.spawned`, outside the event branch, so a
+       readable-but-empty subscription cannot starve it (the same risk that once left the microphone on).
+   (c) Proven on a real run: row 2026-12-13T12:28:50-05:00, no_audible_speech, playbacks_in_session 1,
+       playback_end_s 2.613, ended_by "counted_stream_end", recorder_startup_s 0.051.
+   HONEST LIMIT, named by the reviewer and kept here: no LIVE row has yet produced ended_by="session_bound". The bound is
+       proven by code inspection and by test, not by a 120 s live wait, and the reviewer accepted that for (b) while
+       saying live evidence would increase confidence. Item 423 exists to close that gap rather than leave it implied.
+   Suites: system python3 446 passed; tests/test_play_watcher_report.py 38 passed.
+
+423. [ ] THE BOUND THAT MAKES FAILING CLOSED SAFE HAS NEVER FIRED IN A LIVE RUN
+   WHY THIS IS NEXT. Item 422 fails closed on an unattributable stream end, and its safety rests entirely on
+   MAX_SESSION_S actually firing. That bound is proven by inspection and by a test, never by a live session - the same
+   pattern this lane keeps finding: a mechanism verified everywhere except where it matters. A bound that does not fire
+   leaves the microphone recording, which is worse than the early close it replaced.
+   WHAT "DONE" MEANS.
+     (a) The bound is overridable for a test (an argument or environment override with a documented default of 120 s), so
+         it can be exercised without a two-minute wait.
+     (b) One live run with a short bound and a deliberately unattributable session produces a row with
+         ended_by="session_bound", a sane playback_end_s, and a stopped capture file - the microphone released.
+     (c) The row shows both mechanisms are distinguishable: a normal prompt in the same run records
+         ended_by="counted_stream_end".
+   REFUTE CONDITION. If the bound cannot be triggered without fabricating an unattributable session, the item records how
+   the session was made unattributable and why that reflects a real condition (unresolved sink-input ids), rather than
+   claiming a pass from a synthetic state that never occurs.

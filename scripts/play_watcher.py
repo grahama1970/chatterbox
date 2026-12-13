@@ -52,6 +52,9 @@ IDLE_GAP_S = 600.0      # a gap beyond 10 min means the watcher was not running;
 HEARTBEAT_S = float(os.environ.get("CHATTERBOX_HEARTBEAT_S", "60"))
 MIN_RATE_SESSIONS = 3
 MIN_PLAYBACK_S = 0.25
+# Item 422: the bound that makes fail-closed safe. A session whose stream ends can never be attributed would otherwise
+# record until the machine reboots; this cap ends it and the row records that the BOUND ended it, not a stream.
+MAX_SESSION_S = 120.0
 
 
 def _now() -> str:
@@ -369,6 +372,27 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
 _SYNTHESIZER_APPS = {"espeak-ng", "espeak", "espeak-ng.exe"}
 
 
+def session_end_decision(removed: str, counted_inputs: set[str]) -> str:
+    """Does this 'remove' event end the session? (item 422)
+
+    Returns "close" only when the end can be ATTRIBUTED to a stream counted into this session. Everything else is
+    "ignore" and the session ends on the bound instead:
+
+      counted ids present, removed is one of them   -> close   (the prompt's own stream ended)
+      counted ids present, removed is something else -> ignore  (item 419: a synthesizer or another sink's stream)
+      counted ids present, removed is empty          -> ignore  (cannot attribute it)
+      no counted ids at all, anything                -> ignore  (nothing in this session could ever be attributed)
+
+    Failing closed here is only safe because the caller enforces MAX_SESSION_S, so an unattributable session ends on a
+    named bound rather than holding the microphone open.
+    """
+    if not removed:
+        return "ignore"
+    if not counted_inputs:
+        return "ignore"
+    return "close" if removed in counted_inputs else "ignore"
+
+
 def _capture_seconds(path) -> float:
     """How much audio a capture file actually holds (item 421). Used to tell an early-ended session from a silent room."""
     try:
@@ -456,6 +480,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     capture: Capture | None = None
     playback_end: float | None = None
     deadline: float | None = None          # when to stop listening for a reply
+    session_end_reason: str | None = None  # "counted_stream_end" | "session_bound" (item 422)
     in_session = 0                          # playbacks covered by the current capture
     # Item 419: which sink-inputs this session actually counted. A 'remove' for anything else (a synthesizer stream, a
     # notification, another sink's audio) must NOT close a session: doing so recorded a 0.18 s span for a 2.6 s prompt -
@@ -496,7 +521,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     with log_path.open("a") as fh:
         fh.write(json.dumps(marker) + "\n")
 
-    def finalise(cap: Capture, end_s: float, covered: int) -> None:
+    def finalise(cap: Capture, end_s: float, covered: int, ended_by: str = "counted_stream_end") -> None:
         """Measure the capture and log it. A span too short to be a real playback is reported as
         invalid, never as a measured absence: 0.00 s is what a late-started capture looks like, and
         it must not be counted as "nobody replied"."""
@@ -506,6 +531,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                       "capture": str(cap.path), "playbacks_in_session": covered,
                       "beat_interval_s": HEARTBEAT_S,
                       "playback_end_s": round(end_s, 3), "invalid_playback_span": True,
+                      "ended_by": ended_by,
                       "reply_classification": classify(False, covered, True),
                       **cap.clock_facts(),
                       # Item 421: this used to blame the hand-off with a bare constant. It now carries the two
@@ -523,7 +549,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
             return
         result = rc.detect(cap.path, end_s, 4.0, 0.30, 4.0, None, latency_s)
         record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
-                  "capture": str(cap.path), "playbacks_in_session": covered,
+                  "capture": str(cap.path), "playbacks_in_session": covered, "ended_by": ended_by,
                   "beat_interval_s": HEARTBEAT_S,
                   "playback_sink": watched_sink,
                   **({"rehearsal": True} if os.environ.get("CHATTERBOX_REHEARSAL") else {}),
@@ -635,13 +661,15 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                             deadline = None
                         elif "'remove'" in line and capture is not None:
                             removed = line.split("#", 1)[1].strip().split()[0] if "#" in line else ""
-                            if removed and counted_inputs and removed not in counted_inputs:
-                                # Item 419: this stream was never counted into this session, so its end says nothing
-                                # about when the prompt ended. Closing here is what produced 0.18 s spans for 2.6 s
-                                # prompts and marked the session unmeasurable.
-                                print(f"[watch] ignoring end of uncounted stream {removed} "
-                                      f"(session streams: {sorted(counted_inputs)})", flush=True)
+                            if session_end_decision(removed, counted_inputs) == "ignore":
+                                # Item 419/422: an end that cannot be ATTRIBUTED to a stream counted into this session
+                                # says nothing about when the prompt ended. Closing on it produced 0.18 s spans for
+                                # 2.6 s prompts; the old guard only caught the case where ids were known, so an
+                                # unresolvable id still closed the session. Now it never does - MAX_SESSION_S bounds it.
+                                print(f"[watch] not closing on unattributable stream end {removed or '(no id)'} "
+                                      f"(session streams: {sorted(counted_inputs) or 'none resolved'})", flush=True)
                                 continue
+                            session_end_reason = "counted_stream_end"
                             playback_end = time.time() - capture.started
                             deadline = time.time() + window_s
                             print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
@@ -658,6 +686,17 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
             # The deadline is checked on EVERY iteration, not in an elif. Independent review showed a
             # readable-but-empty subscription starved it: the recorder stayed open, the microphone
             # stayed on, and no reaction was ever measured.
+            # Item 422's refute condition: failing closed must never hold the microphone open, so the bound is
+            # enforced here, on every iteration, and the row records that the BOUND ended the session.
+            if capture is not None and (time.time() - capture.spawned) >= MAX_SESSION_S:
+                cap = capture
+                capture = None
+                cap.stop()
+                _ACTIVE["capture"] = None
+                finalise(cap, time.time() - cap.started, in_session, ended_by="session_bound")
+                if once:
+                    return 0
+
             if capture is not None and deadline is not None and time.time() >= deadline:
                 cap = capture
                 capture = None
