@@ -491,3 +491,39 @@ def test_the_drill_preflights_the_mic_before_spending_a_human_run(tmp_path):
     empty = tmp_path / "empty.jsonl"; empty.write_text("")
     none = subprocess.run([sys.executable, str(pre), "--log", str(empty)], capture_output=True, text=True)
     assert none.returncode == 4 and "NOT a statement that the rig works" in none.stdout, none.stdout
+
+
+def test_a_stale_capture_is_not_called_live(tmp_path):
+    """Item 394: the pre-flight said ROOM_LIVE from a capture 8,848 s old - a reading of a wav written long before the
+    operator decided to run. Age must downgrade the verdict, and a dead old capture must stay dead."""
+    import json, subprocess, wave, datetime
+    pre = Path(__file__).resolve().parents[1] / "scripts" / "drill_preflight.py"
+
+    def wav(path, amp):
+        with wave.open(str(path), "w") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+            w.writeframes(b"".join(int(amp * (1 if i % 2 else -1)).to_bytes(2, "little", signed=True)
+                                   for i in range(16000 * 3)))
+
+    def run(path, at, label):
+        lg = tmp_path / f"{label}.jsonl"
+        lg.write_text(json.dumps({"at": at, "attempt": 1, "playbacks_in_session": 1, "capture": str(path)}) + "\n")
+        r = subprocess.run([sys.executable, str(pre), "--log", str(lg)], capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    old = "2026-12-12T21:15:23-05:00"                      # ~2.5 h before this run
+    now = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat()
+
+    live_old = tmp_path / "live_old.wav"; wav(live_old, 6000)
+    rc, out = run(live_old, old, "old_live")
+    assert rc == 7, (rc, out)
+    assert "STALE" in out and "NOT a check of the microphone now" in out, out
+    assert "ROOM_LIVE" not in out, out
+
+    rc2, out2 = run(live_old, now, "fresh_live")
+    assert rc2 == 0 and "ROOM_LIVE" in out2, (rc2, out2)
+
+    # a DEAD capture outranks staleness: age must never round silence up to a verdict about the room
+    dead = tmp_path / "dead.wav"; wav(dead, 0)
+    rc3, out3 = run(dead, old, "old_dead")
+    assert rc3 == 6 and "not hearing the room" in out3, (rc3, out3)

@@ -79,6 +79,12 @@ fi
 if [[ "$PREFlight_RC" -eq 4 ]]; then
   echo "  (proceeding without a rig check: no earlier capture to judge)" >&2
 fi
+if [[ "$PREFlight_RC" -eq 7 ]]; then
+  # Item 394: a STALE capture is the normal pre-run state (the watcher only captures around playbacks). It is not an
+  # error and it is not a check of the microphone now - so the drill proceeds and says which capture will verify it.
+  echo "  (proceeding: the pre-flight evidence is STALE - the microphone will be verified by the capture this run" >&2
+  echo "   produces, and a dead input will be reported as RIG_FAILURE rather than as a failed attempt by you)" >&2
+fi
 
 echo "=== playing the render ($(basename "$RENDER")) through $SINK"
 paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }

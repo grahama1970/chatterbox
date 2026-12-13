@@ -14732,7 +14732,7 @@ t
    decile caveat. Both are now branches, and the quiet decile is labelled an UPPER BOUND rather than a measurement of
    the quiet room. Lane suite: 381 passed.
 
-394. [ ] THE PRE-FLIGHT MUST NOT CALL A STALE CAPTURE "LIVE"
+394. [x] THE PRE-FLIGHT MUST NOT CALL A STALE CAPTURE "LIVE"
    WHY THIS IS NEXT, with the number that raised it. Item 393's pre-flight reported ROOM_LIVE from a capture whose row
    was 8,848 s old - two and a half hours. The verdict sounded like a check of the microphone now; it was a reading of
    a wav written before the operator had even decided to run the drill. That is the same stale-evidence claim this lane
@@ -14747,3 +14747,32 @@ t
    REFUTE CONDITION. If the freshness bound cannot be met by any capture the unit produces (because it only captures
    around playbacks), then STALE is the normal pre-run state and must be described as such - never as an error, and
    never silently upgraded to ROOM_LIVE by rounding an age.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-394-receipt.json, verdict captured).
+   (a) The verdict carries the evidence's age and a freshness bound (FRESH_S 900 s); an older capture yields STALE with
+       its own exit code 7, printing the age.
+   (b) A STALE verdict does not block: the drill says the pre-flight evidence is stale, that this is the normal
+       pre-run state (the watcher captures only around playbacks), and that the microphone will be verified by the
+       capture this run produces - or reported as RIG_FAILURE rather than as a failed attempt by the operator.
+   (c) Proven in three orders: the live log (age 8957 s) -> STALE / rc 7 with the age and the not-a-check-now wording;
+       a capture timestamped now -> ROOM_LIVE / rc 0; a DEAD capture with an old row -> RIG_FAILURE / rc 6, so age
+       cannot round silence up to a verdict about the room.
+   Refute condition held: STALE is described as the normal pre-run state, never as an error, and no code path upgrades
+   it (dead is checked first, and a missing age counts as stale rather than fresh).
+   One measurement error of mine, caught and corrected: I first read exit codes through a pipe and printed the rc of
+   head, which showed 0 for a failing run - the precedence check was re-run without the pipe and gave 6.
+   Lane suite: 382 passed.
+
+395. [ ] A REFUSED RUN MUST LEAVE A TRACE
+   WHY THIS IS NEXT, with the evidence. Item 393 makes the drill refuse before asking a human to speak when the input is
+   dead, and item 394 makes a stale pre-flight explicit. Neither writes anything to the watcher log. So a refused run
+   is invisible to every reader: tomorrow's receipt cannot tell "the operator tried and the rig refused" from "nobody
+   ran the drill", and the lane's central question - has anyone ever tried to answer - would look untouched either way.
+   WHAT "DONE" MEANS.
+     (a) A refused run appends a row stating it was refused, with the pre-flight verdict, the measured peak/decile, the
+         bound and the reason - attempt null, so it can never be mistaken for a capture.
+     (b) The report's playbacks/replies/rates are unchanged by that row (it is not a playback and not a reply), and the
+         day readout counts refused attempts as their own number rather than folding them into "not exercised".
+     (c) Proven by running the drill against a dead-capture log: a refusal row appears, report counts.playbacks is
+         unchanged, and the readout shows refused_attempts 1 with the verdict named.
+   REFUTE CONDITION. If a refusal row can change any rate or denominator, it must be excluded by construction the way
+   heartbeats and mechanism markers are - a trace that shifts the numbers it is meant to explain is worse than silence.

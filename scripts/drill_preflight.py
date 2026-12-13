@@ -24,6 +24,11 @@ import struct
 import sys
 import wave
 
+# Item 394: how old a capture may be and still describe THIS moment. The watcher captures only around playbacks, so a
+# fresh capture before a run is the exception, not the rule - STALE is therefore the normal pre-run state, and it must
+# never be dressed up as "the rig is live".
+FRESH_S = 900.0
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import reaction_capture as rc  # noqa: E402
@@ -82,8 +87,18 @@ def preflight(log: pathlib.Path, bar: float = rc.ABS_FLOOR_RMS) -> dict:
                  ).total_seconds()
     except (TypeError, ValueError):
         age_s = None
-    out = {"verdict": "RIG_FAILURE" if peak < rc.DEAD_INPUT_FLOOR_RMS else "ROOM_LIVE",
-           "exit": 6 if peak < rc.DEAD_INPUT_FLOOR_RMS else 0,
+    dead = peak < rc.DEAD_INPUT_FLOOR_RMS
+    stale = (age_s is None) or (age_s > FRESH_S)
+    # DEAD outranks STALE: an old capture that measured silence is still evidence the input was not hearing anything,
+    # and age cannot round that up (the refute condition forbids silently upgrading to ROOM_LIVE).
+    if dead:
+        verdict, code = "RIG_FAILURE", 6
+    elif stale:
+        verdict, code = "STALE", 7
+    else:
+        verdict, code = "ROOM_LIVE", 0
+    out = {"verdict": verdict, "exit": code,
+           "age_s": round(age_s, 1) if age_s is not None else None, "fresh_within_s": FRESH_S,
            "capture": str(cap), "row_at": row.get("at"), "capture_age_s": round(age_s, 1) if age_s else None,
            "capture_peak": round(peak, 6), "room_floor": round(room, 6), "frames": frames,
            "bar": bar, "dead_input_bound": rc.DEAD_INPUT_FLOOR_RMS,
@@ -92,7 +107,11 @@ def preflight(log: pathlib.Path, bar: float = rc.ABS_FLOOR_RMS) -> dict:
            "why": (f"the microphone is not hearing the room (loudest frame {peak:.6f} under the "
                    f"{rc.DEAD_INPUT_FLOOR_RMS:g} bound): do not spend a human run on this; check the source device, "
                    f"its mute state and its level first"
-                   if peak < rc.DEAD_INPUT_FLOOR_RMS else
+                   if dead else
+                   f"the newest capture is {age_s:.0f}s old (older than the {FRESH_S:.0f}s freshness bound), so this "
+                   f"is NOT a check of the microphone now - and that is the normal pre-run state: the watcher captures "
+                   f"only around playbacks, so the microphone will be checked by the capture this run produces"
+                   if stale else
                    f"the capture's quiet decile is {room:.6f} against a bar of {bar:.5f}; that decile is an UPPER "
                    f"BOUND on the room when this capture contains playback, so it is not a measurement of the quiet "
                    f"room and no headroom claim is made from it")}
