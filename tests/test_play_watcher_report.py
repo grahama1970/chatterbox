@@ -1,0 +1,349 @@
+"""The day report must reconcile with the log it describes, recomputed independently.
+
+Item 358 exists because the report used to compute `attempts_measured = attempts - invalid` and then quote a
+reply rate over that remainder. A residual denominator cannot be named, so nobody could say what the rate was
+over. These tests read a log, recount every class from the rows themselves, and require the report to agree -
+including that unclassified rows are excluded from rates and counted beside them.
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "scripts" / "play_watcher.py"
+LIVE_LOG = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl")
+
+
+def run_report(log: pathlib.Path) -> dict:
+    proc = subprocess.run([sys.executable, str(SCRIPT), "--report", "--log", str(log)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-400:]
+    return json.loads(proc.stdout)
+
+
+def recount(rows: list[dict]) -> dict:
+    """Independent accounting straight from the rows, with no reference to the report's code."""
+    counts = {"reply_measured": 0, "no_audible_speech": 0, "unmeasurable_rig_audio_joined": 0,
+              "unmeasurable_invalid_span": 0, "unclassified": 0}
+    # The lane's contract (item 374): heartbeat rows are evidence of liveness, never a session. Excluding them here
+    # keeps this recount INDEPENDENT rather than conveniently matching the report - the exclusion is part of the
+    # stated contract, so the independent version encodes it too.
+    beats = sum(1 for r in rows if r.get("heartbeat"))
+    rows = [r for r in rows if not r.get("heartbeat")]
+    for r in rows:
+        if r.get("reply_classification"):
+            counts[r["reply_classification"]] += 1
+        elif r.get("invalid_playback_span"):
+            counts["unmeasurable_invalid_span"] += 1
+        elif r.get("reaction_present"):
+            counts["reply_measured"] += 1
+        else:
+            counts["unclassified"] += 1
+    playbacks = sum(int(r.get("playbacks_in_session") or 1) for r in rows)
+    return {"counts": counts, "rows": len(rows), "playbacks": playbacks, "heartbeats": beats}
+
+
+def write_log(rows: list[dict]) -> pathlib.Path:
+    fh = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+    for r in rows:
+        fh.write(json.dumps(r) + "\n")
+    fh.close()
+    return pathlib.Path(fh.name)
+
+
+def test_report_reconciles_with_its_own_rows():
+    rows = [
+        {"playbacks_in_session": 1, "reaction_present": True, "reply_classification": "reply_measured"},
+        {"playbacks_in_session": 1, "reaction_present": True, "reply_classification": "reply_measured"},
+        {"playbacks_in_session": 1, "reaction_present": True, "reply_classification": "reply_measured"},
+        {"playbacks_in_session": 1, "reaction_present": False, "reply_classification": "no_audible_speech"},
+        {"playbacks_in_session": 1, "reaction_present": False, "reply_classification": "no_audible_speech"},
+        {"playbacks_in_session": 2, "reaction_present": False,
+         "reply_classification": "unmeasurable_rig_audio_joined"},
+        {"playbacks_in_session": 1, "reaction_present": False},           # unclassified: predates the field
+        {"playbacks_in_session": 1, "reaction_present": False},
+        {"playbacks_in_session": 1, "invalid_playback_span": True},       # unclassified, invalid span
+        {"playbacks_in_session": 1, "reaction_present": False},
+    ]
+    log = write_log(rows)
+    try:
+        report = run_report(log)
+    finally:
+        log.unlink(missing_ok=True)
+
+    truth = recount(rows)
+    counts = report["counts"]
+    for cls, n in truth["counts"].items():
+        assert counts[cls] == n, (cls, counts[cls], n)
+    assert counts["rows"] == truth["rows"]
+    assert counts["playbacks_observed"] == truth["playbacks"]
+
+    # reply rate: numerator and denominator are NAMED, and both are recountable from the rows.
+    rr = report["rates"]["reply_rate"]
+    assert rr["numerator"]["name"] == "reply_measured"
+    assert rr["numerator"]["count"] == truth["counts"]["reply_measured"]
+    assert rr["denominator"]["name"] == "sessions_reply_measurable"
+    measurable = truth["counts"]["reply_measured"] + truth["counts"]["no_audible_speech"]
+    assert rr["denominator"]["count"] == measurable
+    assert rr["value"] == round(truth["counts"]["reply_measured"] / measurable, 3)
+    # unclassified rows are excluded from the rate and counted beside it
+    assert rr["excluded"]["unclassified_rows"] == truth["counts"]["unclassified"]
+    assert rr["denominator"]["count"] != truth["rows"]
+
+    # capture rate likewise
+    cr = report["rates"]["capture_rate"]
+    assert cr["numerator"]["count"] == truth["rows"]
+    assert cr["denominator"]["count"] == truth["playbacks"]
+
+
+def test_no_rate_is_computed_by_subtraction():
+    """Named counts only: a residual denominator cannot be defended."""
+    rows = [{"playbacks_in_session": 1, "reaction_present": False, "reply_classification": "no_audible_speech"}] * 4
+    log = write_log(rows)
+    try:
+        report = run_report(log)
+    finally:
+        log.unlink(missing_ok=True)
+    flat = json.dumps(report)
+    for banned in ("attempts_measured", "reply_rate_of_measured", "reply_rate_of_measurable"):
+        assert banned not in flat, f"residual-derived key came back: {banned}"
+
+
+def test_too_few_classified_sessions_reports_counts_not_a_rate():
+    rows = [{"playbacks_in_session": 1, "reaction_present": True, "reply_classification": "reply_measured"}]
+    log = write_log(rows)
+    try:
+        report = run_report(log)
+    finally:
+        log.unlink(missing_ok=True)
+    rr = report["rates"]["reply_rate"]
+    assert rr["value"] is None
+    assert "not enough classified sessions" in rr["note"]
+    assert rr["numerator"]["count"] == 1
+
+
+def test_live_log_reconciles_if_present():
+    """The same check against the real day log, when this machine has one."""
+    if not LIVE_LOG.is_file():
+        return
+    rows = [json.loads(line) for line in LIVE_LOG.read_text().splitlines() if line.strip()]
+    report = run_report(LIVE_LOG)
+    truth = recount(rows)
+    for cls, n in truth["counts"].items():
+        assert report["counts"][cls] == n, (cls, report["counts"][cls], n)
+    # The live log now carries heartbeat rows; the exclusion must be visible, not a coincidence of there being none.
+    assert report["window"]["heartbeat_rows"] == truth["heartbeats"], (
+        report["window"]["heartbeat_rows"], truth["heartbeats"])
+    rr = report["rates"]["reply_rate"]
+    assert rr["numerator"]["count"] == truth["counts"]["reply_measured"]
+    measurable = truth["counts"]["reply_measured"] + truth["counts"]["no_audible_speech"]
+    assert rr["denominator"]["count"] == measurable
+
+
+# --- item 373: the window the numbers describe, and who a reply is attributed to ---------------------------
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
+import play_watcher as pw  # noqa: E402
+
+
+def _row(**kw):
+    base = {"schema": "chatterbox.play_watch.v1", "attempt": 1, "playbacks_in_session": 1,
+            "reply_classification": "no_audible_speech", "at": "2026-12-12T18:00:00-05:00"}
+    base.update(kw)
+    return base
+
+
+def report_out(rows, tmp_path, capsys, extra=()):
+    log = tmp_path / "play-watch.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    rc = pw.main(["--report", "--log", str(log), *extra])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_window_reports_span_and_calls_a_gappy_observation_intermittent(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:05:00-05:00"),
+            _row(at="2026-12-12T19:00:00-05:00")]      # a 55-minute gap
+    _, out = report_out(rows, tmp_path, capsys)
+    window = out["window"]
+    assert window["known"] is True
+    assert window["span_human"] == "60min"
+    assert window["continuous"] is False
+    # 374 replaced the vague "INTERMITTENT" wording with a cause: with no heartbeat rows the span is unattributable.
+    assert "cannot be attributed" in window["note"]
+
+
+def test_a_short_dense_observation_is_not_dressed_up_as_a_day(tmp_path, capsys):
+    rows = [_row(at=f"2026-12-12T18:0{m}:00-05:00") for m in range(4)]
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["window"]["continuous"] is True
+    assert out["window"]["span_s"] == 180.0
+    assert out["window"]["span_human"] == "3min"   # 180 s renders as minutes, not seconds
+
+
+def test_a_row_without_a_timestamp_makes_the_window_unknown(tmp_path, capsys):
+    """Refute branch: no window is claimed from rows that cannot bound one."""
+    rows = [_row(), {k: v for k, v in _row().items() if k != "at"}]
+    _, out = report_out(rows, tmp_path, capsys)
+    window = out["window"]
+    assert window["known"] is False
+    assert window["missing_field"] == "at"
+    assert window["rows_without_timestamp"] == 1
+
+
+def test_zero_human_replies_is_stated_as_zero_not_left_blank(tmp_path, capsys):
+    _, out = report_out([_row()], tmp_path, capsys)
+    human = out["human_replies"]
+    assert human["attributed_to_a_known_playback"] == 0
+    assert "ZERO human replies" in human["statement"]
+
+
+def test_a_detector_firing_without_provenance_is_not_counted_as_a_person(tmp_path, capsys):
+    """The live 18:17:01 row: reply_measured, turn_id null, clock_measured false."""
+    rows = [_row(reply_classification="reply_measured", reaction_present=True,
+                 turn_id=None, clock_measured=False)]
+    _, out = report_out(rows, tmp_path, capsys)
+    human = out["human_replies"]
+    assert human["attributed_to_a_known_playback"] == 0
+    assert human["classified_reply_rows"] == 1
+    assert human["rows_without_provenance"] == 1
+    assert "attribution did not" in human["note"]
+
+
+def test_an_attributed_reply_is_counted_when_both_facts_are_present(tmp_path, capsys):
+    rows = [_row(reply_classification="reply_measured", reaction_present=True,
+                 turn_id="turn-abc", clock_measured=True)]
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["human_replies"]["attributed_to_a_known_playback"] == 1
+
+
+# --- item 374: heartbeat rows, and the silence they attribute ----------------------------------------------
+
+def _beat(at, interval=2.0):
+    return {"schema": "chatterbox.play_watch.v1", "heartbeat": True, "at": at,
+            "heartbeat_s": interval, "attempt": None, "playbacks_in_session": 0,
+            "reply_classification": "heartbeat"}
+
+
+def test_heartbeat_rows_cannot_move_any_rate(tmp_path, capsys):
+    """Refute condition: an instrument that changes the numbers it reports on is worse than an unclear window."""
+    plain = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:05:00-05:00")]
+    _, without = report_out(plain, tmp_path, capsys)
+    with_beats = plain + [_beat("2026-12-12T18:01:00-05:00"), _beat("2026-12-12T18:02:00-05:00")]
+    _, withb = report_out(with_beats, tmp_path, capsys)
+    assert withb["counts"] == without["counts"], (withb["counts"], without["counts"])
+    assert withb["rates"] == without["rates"]
+    assert withb["window"]["heartbeat_rows"] == 2
+
+
+def test_a_gap_with_no_heartbeat_is_called_downtime(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"),
+            _row(at="2026-12-12T18:05:00-05:00"),          # 5 min with no beat inside it
+            _beat("2026-12-12T18:09:00-05:00"),
+            _row(at="2026-12-12T18:10:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    assert gap["heartbeats_inside"] == 0, gap
+    assert gap["label"] == "downtime", gap
+    assert out["window"]["downtime_s"] == 300.0
+    assert "DOWNTIME" in out["window"]["note"]
+
+
+def test_a_gap_with_heartbeats_inside_is_quiet_not_downtime(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"),
+            _beat("2026-12-12T18:01:00-05:00"), _beat("2026-12-12T18:02:00-05:00"),
+            _row(at="2026-12-12T18:03:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    assert gap["label"] == "quiet" and gap["heartbeats_inside"] == 2
+    assert out["window"]["continuous"] is True
+    assert out["window"]["downtime_s"] == 0.0
+
+
+def test_a_log_of_only_heartbeats_still_reports_a_window(tmp_path, capsys):
+    """The quiet-day case: the watcher was alive and nothing played. Previously this fell into "no rows"."""
+    beats = [_beat(f"2026-12-12T18:0{m}:00-05:00", interval=60.0) for m in range(4)]
+    _, out = report_out(beats, tmp_path, capsys)
+    window = out["window"]
+    assert window["known"] is True
+    assert window["heartbeat_rows"] == 4
+    assert out["counts"]["rows"] == 0 and out["counts"]["playbacks_observed"] == 0
+    assert window["continuous"] is True
+    assert "alive" in window["note"]
+
+
+def test_write_heartbeat_marks_itself_as_not_an_attempt(tmp_path):
+    log = tmp_path / "l.jsonl"
+    pw.write_heartbeat(log, 3, "mic", 10.0)
+    row = json.loads(log.read_text().strip())
+    assert row["heartbeat"] is True
+    assert row["attempt"] is None
+    assert row["reply_classification"] == "heartbeat"
+    assert row["playbacks_observed"] == 3
+
+
+def test_report_keeps_the_unknown_label_when_there_are_no_heartbeats_at_all(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:30:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["window"]["gaps"][0]["label"] == "unknown_no_heartbeats"
+    assert out["window"]["continuous"] is False
+
+
+def test_a_gap_with_no_beat_inside_is_never_called_quiet(tmp_path, capsys):
+    """The defect this item found by measuring: an 80 s unit stop was labelled "quiet" (80 < 2*300), which is a
+    claim of liveness nobody observed. "quiet" now REQUIRES a beat inside the gap."""
+    rows = [_row(at="2026-12-12T18:00:00-05:00"),
+            _row(at="2026-12-12T18:01:20-05:00"),      # 80 s, no beat inside
+            _row(at="2026-12-12T18:05:00-05:00")]      # 220 s, no beat inside
+    _, out = report_out(rows, tmp_path, capsys)
+    labels = [g["label"] for g in out["window"]["gaps"]]
+    # With NO heartbeat rows anywhere, liveness is unproven for every gap: the honest label is not "quiet".
+    assert "quiet" not in labels, labels
+    assert set(labels) == {"indistinguishable"}, labels
+    # And a gap longer than the idle threshold is explicitly unknown rather than quietly assumed.
+    rows2 = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:20:00-05:00")]
+    _, out2 = report_out(rows2, tmp_path, capsys)
+    assert out2["window"]["gaps"][0]["label"] == "unknown_no_heartbeats"
+
+
+def test_a_long_beatless_gap_outranks_a_stale_beat_interval(tmp_path, capsys):
+    """The interval comes from the MOST RECENT beat: a log that began at 300 s beats must not keep hiding stops
+    after the watcher moved to 60 s beats (measured 2026-12-12)."""
+    rows = [_row(at="2026-12-12T18:00:00-05:00"),
+            _beat("2026-12-12T18:00:30-05:00", interval=300.0),
+            _beat("2026-12-12T18:01:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:02:00-05:00"),      # this gap has both beats inside -> quiet
+            _row(at="2026-12-12T18:04:00-05:00")]      # 120 s, no beat inside, interval is now 60 -> downtime
+    _, out = report_out(rows, tmp_path, capsys)
+    gaps = out["window"]["gaps"]
+    assert out["window"]["heartbeat_interval_s"] == 60.0, "must use the most recent beat, not the first"
+    assert gaps[0]["label"] == "quiet" and gaps[0]["heartbeats_inside"] == 2
+    assert gaps[1]["heartbeats_inside"] == 0
+    assert gaps[1]["label"] == "downtime", gaps[1]
+
+
+def test_one_rule_for_both_branches(tmp_path, capsys):
+    """Round 5's finding: a beatless gap was "quiet" in the heartbeat-only branch (2x interval) and "downtime" in
+    the main branch (1.2x). Identical evidence, two labels. One rule now governs both."""
+    # heartbeat-only branch, 60 s cadence held -> quiet
+    beats_ok = [_beat(f"2026-12-12T18:0{m}:00-05:00", interval=60.0) for m in range(4)]
+    _, ok = report_out(beats_ok, tmp_path, capsys)
+    assert {g["label"] for g in ok["window"]["gaps"]} == {"quiet"}, ok["window"]["gaps"]
+
+    # A 100 s gap with a 60 s interval is the DISCRIMINATING case: 100 > 1.2*60 (downtime under the shared rule)
+    # but 100 < 2*60 (quiet under the retired 2x rule). A fixture above 2x would pass under BOTH rules and catch
+    # nothing - which is what the first version of this test did.
+    beats_missed = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+                    _beat("2026-12-12T18:01:40-05:00", interval=60.0)]
+    _, missed = report_out(beats_missed, tmp_path, capsys)
+    assert missed["window"]["gaps"][0]["gap_s"] == 100.0
+    assert missed["window"]["gaps"][0]["label"] == "downtime", missed["window"]["gaps"]
+
+    # main branch, the same 100 s beatless gap -> downtime as well
+    rows = [_row(at="2026-12-12T18:00:00-05:00"), _beat("2026-12-12T17:50:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:01:40-05:00")]
+    _, main = report_out(rows, tmp_path, capsys)
+    assert main["window"]["gaps"][0]["label"] == "downtime", main["window"]["gaps"]

@@ -38,6 +38,11 @@ import reaction_capture as rc  # noqa: E402
 OUT_ROOT = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs")
 # A playback shorter than this cannot be measured: the recorder opens after the stream starts, so a
 # shorter span means we arrived late. Reported as invalid, never as a measured absence.
+IDLE_GAP_S = 600.0      # a gap beyond 10 min means the watcher was not running; 8-min checks stay continuous
+# Item 374: while idle the watcher writes one heartbeat row per interval. A gap in the log then means the PROCESS
+# was not running (no heartbeat across it), which the rows could not previously distinguish from a quiet room.
+HEARTBEAT_S = float(os.environ.get("CHATTERBOX_HEARTBEAT_S", "60"))
+MIN_RATE_SESSIONS = 3
 MIN_PLAYBACK_S = 0.25
 
 
@@ -61,11 +66,16 @@ def pick_microphone(explicit: str | None) -> str:
 class Capture:
     """One room recording, started when playback starts and stopped after the reply window."""
 
-    def __init__(self, source: str, path: pathlib.Path):
+    def __init__(self, source: str, path: pathlib.Path, latency_msec: int = 100):
         self.path = path
+        # --latency-msec matters for the same reason it matters in the on-demand capture: without it
+        # PulseAudio hands parec ~2 s fragments and the final partial burst is lost on stop, so the
+        # recording is short by up to 2 s and every derived time inherits the error (measured 2026-12-12:
+        # a 7.44 s render produced a 6.69 s capture).
+        self.spawned = time.time()
         self.proc = subprocess.Popen(
-            ["parec", "--device", source, "--format=s16le", "--rate=44100", "--channels=1",
-             "--file-format=wav", str(path)])
+            ["parec", "--device", source, f"--latency-msec={latency_msec}", "--format=s16le",
+             "--rate=44100", "--channels=1", "--file-format=wav", str(path)])
         # Register BEFORE the wait below. An independent review reproduced a SIGTERM landing inside
         # that wait: the handler found no active capture, the finally block saw none either, and the
         # recorder survived with the microphone open. The child exists from the Popen above, so it
@@ -78,11 +88,34 @@ class Capture:
         self.started = time.time()
 
     def stop(self) -> None:
+        self.stopped = time.time()
         self.proc.send_signal(signal.SIGINT)
         try:
             self.proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+
+    def clock_facts(self) -> dict:
+        """What this capture can and cannot say about its own timeline.
+
+        The watcher cannot play a click train into a live conversation, so its clock is NOT measured the way
+        the on-demand chain's is. What it can measure is how much time the recorder lost: wall time from spawn
+        to stop versus the audio it actually wrote. Reporting that is the difference between "we do not know
+        our start" and "we are pretending we do".
+        """
+        elapsed = getattr(self, "stopped", None)
+        elapsed = (elapsed - self.spawned) if elapsed else None
+        captured = None
+        try:
+            with wave.open(str(self.path), "rb") as w:
+                captured = w.getnframes() / w.getframerate()
+        except Exception:
+            pass
+        lost = round(elapsed - captured, 3) if (elapsed is not None and captured is not None) else None
+        return {"clock_measured": False,
+                "time_basis": ("unmeasured: watcher capture, no marker can be played into a live "
+                               "conversation"),
+                "recorder_lost_s": lost}
 
 
 _ACTIVE: dict[str, Capture | None] = {"capture": None}
@@ -97,6 +130,41 @@ def _terminate(signum, _frame):
         cap.stop()
         _ACTIVE["capture"] = None
     raise SystemExit(128 + signum)
+
+
+def classify(reaction_present: bool, playbacks_in_session: int, invalid_span: bool) -> str:
+    """Which of the three things happened. "Nobody replied" and "our own rig consumed the reply window" are
+    different facts, and a rate that adds them together describes neither.
+
+    Measured 2026-12-12: a drill playing a clip and then a second clip produced gap_s null and the rate 0.00,
+    with the row explaining only "no speech ... after playback end" - while the second clip had registered as
+    another playback stream and been merged into the same session by design, so no reply could have been
+    measured in that session at all.
+    """
+    if invalid_span:
+        return "unmeasurable_invalid_span"
+    if reaction_present:
+        return "reply_measured"
+    if playbacks_in_session > 1:
+        return "unmeasurable_rig_audio_joined"
+    return "no_audible_speech"
+
+
+def write_heartbeat(log_path: pathlib.Path, playbacks_observed: int, source: str,
+                    window_s: float) -> dict:
+    """One row proving the watcher was alive at this moment, carrying NO playback.
+
+    Every rate in report() filters heartbeat rows out before it counts anything, so adding this row cannot move a
+    numerator or a denominator (item 374's refute condition). What it adds is attributable silence.
+    """
+    row = {"schema": "chatterbox.play_watch.v1", "heartbeat": True, "at": _now(),
+           "heartbeat_s": HEARTBEAT_S, "playbacks_observed": playbacks_observed,
+           "source": source, "reply_window_s": window_s,
+           # Explicit: this row is not an attempt, so a reader or a script cannot mistake it for one.
+           "attempt": None, "playbacks_in_session": 0, "reply_classification": "heartbeat"}
+    with log_path.open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return row
 
 
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
@@ -114,6 +182,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     playback_end: float | None = None
     deadline: float | None = None          # when to stop listening for a reply
     in_session = 0                          # playbacks covered by the current capture
+    last_heartbeat = time.time()
 
     def finalise(cap: Capture, end_s: float, covered: int) -> None:
         """Measure the capture and log it. A span too short to be a real playback is reported as
@@ -124,6 +193,8 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
             record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                       "capture": str(cap.path), "playbacks_in_session": covered,
                       "playback_end_s": round(end_s, 3), "invalid_playback_span": True,
+                      "reply_classification": classify(False, covered, True),
+                      **cap.clock_facts(),
                       "reason": f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s: the recorder "
                                 f"started after the stream did, so nothing was measured",
                       "reaction_present": False, "gap_s": None, "at": _now()}
@@ -135,13 +206,26 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                   "capture": str(cap.path), "playbacks_in_session": covered,
                   "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
+                  **cap.clock_facts(),
                   "reaction_present": result["reaction_present"],
+                  "reply_classification": classify(result["reaction_present"], covered, False),
+                  "refusal_code": result.get("refusal_code"),
                   "reason": result.get("reason"), "gap_s": result.get("gap_s"),
                   "reply": result.get("reply"), "turn_id": turn_id, "at": _now()}
         if result["reaction_present"] and turn_id:
+            # Carry the clock facts into the corpus row. An independent review of this change found the
+            # watcher-filed row stored clock_measured null while the log record beside it said false and gave
+            # a lost-time figure: two records of one capture disagreeing about its time basis.
+            _cf = cap.clock_facts()
+            _clock_args = ["--clock-measured", "true" if _cf["clock_measured"] else "false"]
+            _ref = os.environ.get("CHATTERBOX_REFERENCE_TEXT")
+            if _ref:
+                _clock_args += ["--reference-text", _ref]
+            if _cf.get("recorder_lost_s") is not None:
+                _clock_args += ["--recorder-lost-s", str(_cf["recorder_lost_s"])]
             record["filed"] = rc.main(
                 ["detect", "--capture", str(cap.path), "--playback-end-s", str(end_s),
-                 "--latency-s", str(latency_s), "--turn-id", turn_id]) == 0
+                 "--latency-s", str(latency_s), "--turn-id", turn_id] + _clock_args) == 0
         elif result["reaction_present"]:
             record["filed"] = False
             record["filed_reason"] = "no --turn-id supplied; reaction measured but not filed"
@@ -183,6 +267,12 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                             print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
                                   f"{window_s:.0f}s for a reply", flush=True)
 
+            # Heartbeat only while IDLE: between captures, never inside a reply window, so the row cannot land
+            # beside a measurement and be read as part of it.
+            if capture is None and (time.time() - last_heartbeat) >= HEARTBEAT_S:
+                write_heartbeat(log_path, playbacks_observed, source, window_s)
+                last_heartbeat = time.time()
+
             # The deadline is checked on EVERY iteration, not in an elif. Independent review showed a
             # readable-but-empty subscription starved it: the recorder stayed open, the microphone
             # stayed on, and no reaction was ever measured.
@@ -208,6 +298,17 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     return 0
 
 
+def _human(seconds: float) -> str:
+    seconds = float(seconds)
+    if seconds < 90:
+        return f"{seconds:.0f}s"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f}min"
+    if seconds < 172800:
+        return f"{seconds / 3600:.1f}h"
+    return f"{seconds / 86400:.1f}d"
+
+
 def report(log_path: pathlib.Path, since: str | None = None) -> int:
     """Rates, not counts. The day's question is: of the playbacks that happened, how many got a capture
     attempt, and of those attempts how many measured a reply. A log with no rows is "not exercised",
@@ -215,7 +316,11 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     if not log_path.exists():
         print(json.dumps({"log": str(log_path), "status": "no measurements yet"}, indent=2))
         return 1
-    rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    raw_rows = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    # Item 374's refute condition: heartbeat rows are removed BEFORE any rate is built, so they cannot enter a
+    # numerator or a denominator. They are kept only to attribute silence to downtime.
+    heartbeats = [r for r in raw_rows if r.get("heartbeat")]
+    rows = [r for r in raw_rows if not r.get("heartbeat")]
     excluded = 0
     if since:
         # A measurement window must be able to exclude rows written before it; otherwise a test playback
@@ -227,22 +332,217 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     playbacks = sum(int(r.get("playbacks_in_session") or 1) for r in rows)
     replies = sum(1 for r in rows if r.get("reaction_present"))
     invalid = sum(1 for r in rows if r.get("invalid_playback_span"))
-    refused = sum(1 for r in rows if r.get("detector_refused"))
-    measured = attempts - invalid
+    # Was `sum(... r.get("detector_refused"))`, a field no writer in the tree ever sets: the count was hardwired
+    # to zero while refusal_codes beside it reported a real refusal. Derived now from the code the detector
+    # actually writes, so the two numbers cannot contradict each other (independent review, 2026-12-12).
+    refused = sum(1 for r in rows if r.get("refusal_code"))
+    # Three outcomes, counted apart. Rows written before this classification existed are "unclassified" and
+    # are NOT assumed to be silence - an unknown is not a zero.
+    def _cls(r: dict) -> str:
+        if r.get("reply_classification"):
+            return str(r["reply_classification"])
+        if r.get("invalid_playback_span"):
+            return "unmeasurable_invalid_span"
+        if r.get("reaction_present"):
+            return "reply_measured"
+        return "unclassified"
+
+    classes: dict[str, int] = {}
+    for r in rows:
+        classes[_cls(r)] = classes.get(_cls(r), 0) + 1
+
+    # Every rate below is built from COUNTS OF NAMED CLASSES. Nothing is derived by subtracting one reported
+    # number from another: measured == attempts - invalid was a residual that could only say "whatever the
+    # others were not", and it let two unclassified rows appear in a denominator whose size nobody could name.
+    unclassified = classes.get("unclassified", 0)
+    reply_measured = classes.get("reply_measured", 0)
+    no_speech = classes.get("no_audible_speech", 0)
+    rig_joined = classes.get("unmeasurable_rig_audio_joined", 0)
+    invalid_span = classes.get("unmeasurable_invalid_span", 0)
+    measurable = reply_measured + no_speech          # both mean "a reply could have been measured here"
+    unmeasurable = rig_joined + invalid_span
+
+    capture_rate = {
+        "value": round(attempts / playbacks, 3) if playbacks else None,
+        "numerator": {"name": "capture_attempts", "count": attempts},
+        "denominator": {"name": "playbacks_observed", "count": playbacks},
+        "excluded": {"unclassified_rows": unclassified},
+    }
+    reply_rate = {
+        "value": (round(reply_measured / measurable, 3) if measurable and measurable >= MIN_RATE_SESSIONS
+                  else None),
+        "numerator": {"name": "reply_measured", "count": reply_measured},
+        "denominator": {"name": "sessions_reply_measurable", "count": measurable},
+        "excluded": {"unclassified_rows": unclassified, "unmeasurable_sessions": unmeasurable,
+                     "unmeasurable_breakdown": {"rig_audio_joined": rig_joined,
+                                                "invalid_span": invalid_span}},
+    }
+    if measurable and measurable < MIN_RATE_SESSIONS:
+        # The refute branch, stated instead of printed as a number: a rate over one or two sessions is noise
+        # dressed as a finding.
+        reply_rate["note"] = (f"not enough classified sessions for a rate "
+                              f"({measurable} < {MIN_RATE_SESSIONS}); counts are reported instead")
+
+    # Refusal codes counted apart from silence: a widening tail guard that starts swallowing real replies must
+    # show up as a rising count, not vanish into "nobody replied" (item 365).
+    refusal_codes: dict[str, int] = {}
+    for r in rows:
+        code = r.get("refusal_code")
+        if code:
+            refusal_codes[str(code)] = refusal_codes.get(str(code), 0) + 1
+
+    # Item 373: the window the numbers describe. An eight-minute mechanism check and a day of watching produce
+    # the same shape of table, so the span and the gaps have to travel with the counts - and a row without a
+    # usable timestamp makes the window UNKNOWN rather than silently shorter.
+    def _parse(at) -> datetime.datetime | None:
+        try:
+            return datetime.datetime.fromisoformat(str(at))
+        except Exception:
+            return None
+
+    hb_stamps = sorted(t for t in (_parse(r.get("at")) for r in heartbeats) if t is not None)
+    # The interval that matters is the one the RUNNING watcher uses, i.e. the most recent beat - not the first
+    # row in a log that may predate an interval change (measured 2026-12-12: a log whose first beat was 300 s kept
+    # hiding an 80 s stop after the watcher moved to 60 s beats).
+    hb_interval = None
+    for r in reversed(heartbeats):
+        try:
+            hb_interval = float(r.get("heartbeat_s"))
+            break
+        except Exception:
+            continue
+
+    stamps = [_parse(r.get("at")) for r in rows]
+    usable = [t for t in stamps if t is not None]
+    missing_at = sum(1 for t in stamps if t is None)
+    if not rows and heartbeats:
+        # A log of heartbeats and nothing else is the "the watcher was alive and nothing played" case - exactly
+        # what a quiet day looks like. Deriving the window from the beats is the whole point of writing them.
+        span = (hb_stamps[-1] - hb_stamps[0]).total_seconds() if len(hb_stamps) > 1 else 0.0
+        detail = []
+        for a, b in zip(hb_stamps, hb_stamps[1:]):
+            gap_s = (b - a).total_seconds()
+            interval = hb_interval or HEARTBEAT_S
+            # ONE rule for both branches (independent review, round 5): a gap longer than 1.2 x the beat interval
+            # means a beat was MISSED, i.e. the process was not running. This branch used 2 x, so a 100 s gap with
+            # a 60 s interval was called "quiet" here and "downtime" by the main branch - the same evidence with
+            # two labels. Beats are the evidence themselves in this branch, so "inside" is measured against cadence.
+            detail.append({"from": a.isoformat(), "to": b.isoformat(), "gap_s": round(gap_s, 1),
+                           "label": ("quiet" if gap_s <= interval * 1.2 else "downtime"),
+                           "heartbeats_inside": 0, "cadence_held": gap_s <= interval * 1.2})
+        downtime_s = sum(d["gap_s"] for d in detail if d["label"] == "downtime")
+        window = {"known": True, "first": heartbeats[0].get("at"), "last": heartbeats[-1].get("at"),
+                  "span_s": round(span, 1), "span_human": _human(span),
+                  "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
+                  "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
+                  "quiet_gap_s": round(span - downtime_s, 1), "unattributed_s": 0.0,
+                  "continuous": downtime_s == 0, "gaps": detail,
+                  "note": (f"no playbacks in the window; {len(heartbeats)} heartbeats confirm the watcher was "
+                           f"alive" + ("" if downtime_s == 0 else
+                                       f", with {_human(downtime_s)} of DOWNTIME"))}
+    elif not rows:
+        window = {"known": False, "why": "no rows", "heartbeat_rows": len(heartbeats)}
+    elif missing_at:
+        window = {"known": False, "missing_field": "at",
+                  "rows_without_timestamp": missing_at,
+                  "why": "rows without a timestamp cannot bound a window, so no span is claimed"}
+    elif len(usable) < len(rows):
+        window = {"known": False, "why": "some timestamps unparseable"}
+    else:
+        span = (usable[-1] - usable[0]).total_seconds()
+        # Each gap is labelled from the heartbeats inside it: heartbeats present means the watcher was alive and
+        # nothing was playing (QUIET); no heartbeat across a gap longer than the interval means it was not running
+        # (DOWNTIME). With no heartbeat rows at all the label is UNKNOWN - the honest answer, not a guess.
+        detail = []
+        for a, b in zip(usable, usable[1:]):
+            gap_s = (b - a).total_seconds()
+            inside = [t for t in hb_stamps if a < t < b]
+            interval = hb_interval or HEARTBEAT_S
+            if inside:
+                label = "quiet"                      # a beat inside the gap proves the process was alive
+            elif hb_stamps and gap_s > interval * 1.2:
+                # No beat inside a gap longer than the beat interval: a live idle watcher would have written one,
+                # so the process was not running. Measured 2026-12-12: an 80 s unit stop was previously labelled
+                # "quiet" because 80 < 2*300, i.e. the report claimed liveness it had not observed.
+                label = "downtime"
+            elif not hb_stamps and gap_s > IDLE_GAP_S:
+                label = "unknown_no_heartbeats"
+            else:
+                # Short gap, no beat inside: cannot tell a stop-and-restart from a quiet stretch. Saying "quiet"
+                # here was the defect; this label claims nothing.
+                label = "indistinguishable"
+            detail.append({"from": a.isoformat(), "to": b.isoformat(),
+                           "gap_s": round(gap_s, 1), "label": label,
+                           "heartbeats_inside": len(inside)})
+        downtime_s = sum(d["gap_s"] for d in detail if d["label"] == "downtime")
+        unknown_s = sum(d["gap_s"] for d in detail if d["label"] == "unknown_no_heartbeats")
+        quiet_gaps = sum(d["gap_s"] for d in detail if d["label"] == "quiet")
+        unclear_s = sum(d["gap_s"] for d in detail if d["label"] == "indistinguishable")
+        biggest = max((d["gap_s"] for d in detail), default=0.0)
+        # A short unbeat gap does not condemn the window - it is simply not proof of liveness - but it is
+        # reported (indistinguishable_s) so a reader can see how much of the span rests on assumption.
+        continuous = downtime_s == 0 and unknown_s == 0
+        window = {"known": True, "first": rows[0].get("at"), "last": rows[-1].get("at"),
+                  "span_s": round(span, 1), "span_human": _human(span),
+                  "largest_gap_s": round(biggest, 1),
+                  "continuous": continuous,
+                  "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
+                  "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
+                  "quiet_gap_s": round(quiet_gaps, 1),
+                  "indistinguishable_s": round(unclear_s, 1),
+                  "unattributed_s": round(unknown_s, 1),
+                  "gaps": detail,
+                  "note": (None if continuous else
+                           (f"{_human(downtime_s)} of the {_human(span)} span is DOWNTIME - no heartbeat across "
+                            f"it, so the watcher was not running and that time is not observation"
+                            if downtime_s else
+                            f"{_human(unknown_s)} of the span cannot be attributed: no heartbeat rows in the log, "
+                            f"so downtime and silence are indistinguishable there"))}
+
+    # The one sentence a reader wants first, stated even when it is zero (item 373's (b)).
+    # A "reply_measured" row is not the same claim as "a person replied": a row with no turn_id and no clock
+    # cannot be attributed to anyone or to any playback, and the live log contains exactly that case
+    # (2026-12-12T18:17:01, turn_id null, clock_measured false, rms 0.0073). Counting it as a human reply would
+    # be the same defect as calling an unexercised unit a zero rate.
+    unattributed = sum(1 for r in rows
+                       if r.get("reply_classification") == "reply_measured"
+                       and not (r.get("turn_id") and r.get("clock_measured")))
+    attributed = reply_measured - unattributed
+    human_replies = {
+        "attributed_to_a_known_playback": attributed,
+        "classified_reply_rows": reply_measured,
+        "rows_without_provenance": unattributed,
+        "statement": (
+            "ZERO human replies attributed - no row yet carries both a turn_id and a measured clock, so nothing "
+            "can be tied to a person or to a specific playback" if not attributed else
+            f"{attributed} reply/replies attributed to a known playback"),
+        "note": (None if not unattributed else
+                 f"{unattributed} row(s) are classified reply_measured but carry no turn_id and no clock: "
+                 f"the detector fired, attribution did not"),
+    }
+
     print(json.dumps({
         "log": str(log_path),
-        "playbacks_observed": playbacks,
-        "capture_attempts": attempts,
-        "attempts_invalid_span": invalid,
-        "attempts_measured": measured,
-        "replies_measured": replies,
-        "detector_refusals": refused,
-        "capture_rate_of_playbacks": round(attempts / playbacks, 3) if playbacks else None,
-        "reply_rate_of_measured": round(replies / measured, 3) if measured else None,
-        "first_attempt_at": rows[0]["at"] if rows else None,
-        "last_attempt_at": rows[-1]["at"] if rows else None,
-        "since": since, "rows_excluded_before_since": excluded,
         "status": "exercised" if attempts else "not exercised",
+        "refusal_codes": refusal_codes,
+        "counts": {
+            "rows": attempts,
+            "playbacks_observed": playbacks,
+            "reply_measured": reply_measured,
+            "no_audible_speech": no_speech,
+            "unmeasurable_rig_audio_joined": rig_joined,
+            "unmeasurable_invalid_span": invalid_span,
+            "unclassified": unclassified,
+            "detector_refusals": refused,
+        },
+        "rates": {"capture_rate": capture_rate, "reply_rate": reply_rate},
+        # .get, not [""]: a row written without a timestamp (older format, or a hand-made fixture) used to
+        # crash the whole report with KeyError: 'at', taking the day's numbers down with one malformed line.
+        "window": window,
+        "human_replies": human_replies,
+        "first_attempt_at": rows[0].get("at") if rows else None,
+        "last_attempt_at": rows[-1].get("at") if rows else None,
+        "since": since, "rows_excluded_before_since": excluded,
     }, indent=2))
     return 0
 

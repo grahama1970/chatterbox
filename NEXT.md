@@ -13254,7 +13254,7 @@ t
    produced a 6.69 s capture for a 7.44 s clip and the detector correctly refused with "capture ends before playback
    end". The gate test above used a 12.63 s capture that contained the whole clip. That defect is the next item.
 
-353. [ ] START THE CAPTURE CLOCK ON THE FIRST SAMPLE, NOT ON THE FILE
+353. [x] START THE CAPTURE CLOCK ON THE FIRST SAMPLE, NOT ON THE FILE
    WHY THIS IS NEXT. While proving item 352 I hit it twice: a 7.44 s render produced a 6.69 s capture, and the
    detector refused because playback_end fell past the end of the recording. The recorder is started, then the clock
    is taken when the file first has bytes, but PulseAudio needs time to open the stream - so the clock starts late by
@@ -13269,3 +13269,843 @@ t
          playback_end lands inside the capture each time, with the start offset reported.
    REFUTE CONDITION. If the start offset cannot be bounded under ~50 ms by any available means, the capture is not a
    reliable clock: gaps get an explicit uncertainty instead of a false precision, and the corpus records that.
+   BUILT AND MEASURED 2026-12-12 (scripts/capture_with_clock.py, schema chatterbox.capture_clock.v1). The clock is a
+   twelve-click train at 6 kHz played from the moment the recorder is spawned; the burst spacing identifies which
+   clicks landed, so the wall-clock moment of the first recorded sample is measured rather than assumed.
+     clip            capture  clip    lost    clicks  offset    playback in capture   inside  covers  late
+     spyke_row_a     14.50s   7.44s   0.129s  12      -0.145s   6.223 -> 13.774s     yes     yes     no
+     listener_real   10.10s   3.00s   0.115s  12      -0.230s   6.331 ->  9.445s     yes     yes     no
+     spyke_row_b     25.30s  18.16s   0.067s  12      -0.230s   6.336 -> 24.597s     yes     yes     no
+   (a) the offset is measured and reported (spawn_to_first_audio_s) with every capture;
+   (b) a capture that began after playback is DETECTED: forcing playback to start first gives
+       playback_start_in_capture_s = -0.815 and capture_started_after_playback_began = true, instead of the old
+       silent playback_end beyond the end of the file;
+   (c) capture duration >= clip duration and playback_end lands inside the capture in all three runs.
+   THE ~2 s LOSS ITSELF IS FIXED AND NAMED: without a latency flag PulseAudio hands parec fragments of about 2 s, and
+   the final partial burst is lost when the recorder is stopped - the 6.69 s capture of a 7.44 s clip seen while
+   proving item 352. With --latency-msec=100, measured loss is 0.067-0.129 s against 1.9 s before. recorder_lost_s
+   is now reported on every capture, so a silent drop cannot look like a clean recording again.
+   TWO WRONG VERSIONS ARE RECORDED IN THE CODE because each was believable: a single click at spawn is never recorded
+   at all (the stream opens later), and a 2 kHz tone detector without a train locked onto speech, reporting the
+   "click" at exactly 2.23 s in four different clips. A marker that cannot identify itself is not a clock.
+
+354. [x] MAKE THE CHAIN USE THE MEASURED CLOCK INSTEAD OF WALL ARITHMETIC
+   WHY THIS IS NEXT. Item 353 fixed the clock inside the capture helper, but scripts/corpus_cycle.sh and
+   scripts/play_watcher.py still derive playback_end from wall-clock arithmetic around paplay. That is the same
+   assumption that produced a 6.69 s capture for a 7.44 s clip: a real defect that was found by accident while proving
+   a different item. Until the chain uses the measured clock, the corpus records gaps it cannot defend.
+   WHAT "DONE" MEANS.
+     (a) The chain's playback_end comes from the capture clock (or is refused), not from wall arithmetic, and the
+         capture's lost-time figure is recorded with the reaction.
+     (b) A capture that cannot measure its clock is not silently accepted: the run records that the clock was
+         unmeasured instead of writing a gap with false precision.
+     (c) Proven by one chain run whose receipt carries clock_measured=true and recorder_lost_s, with the gap matching
+         the planted truth within the rig's calibrated latency.
+   REFUTE CONDITION. If wiring the clock into the watcher's continuous capture makes the watcher itself unreliable
+   (missed playbacks, orphaned recorders), keep the watcher on its current path and record the clock only for
+   on-demand captures, stating that the continuous path carries unmeasured time.
+   DONE 2026-12-12. scripts/corpus_cycle.sh stage 2 no longer subtracts wall-clock stamps: it runs
+   scripts/capture_with_clock.py, takes playback_end_in_capture_s from that JSON, and REFUSES the run when
+   clock_measured is not true ("the clock was not measured - refusing to write a gap with false precision").
+   Measured in the live chain path (stage 2 + stage 3 run directly, turn cycle-clock, planted gap 1.5 s):
+     clicks 5  clock_measured true  recorder_lost_s 0.14  capture 24.10 s
+     playback_end 13.842 s   reply window 15.342-18.450 s   planted gap 1.500 s
+     detect with the clock-derived playback_end: gap_s 1.24, reply peak 0.29349, transcript stored
+   The 0.26 s residual against the planted gap is the rig's calibrated latency (0.211-0.218 s) plus frame
+   quantisation, not clock error.
+   TWO REFUSALS OBSERVED, which is gate (b) working: an unmeasured clock stopped the run twice - once because a
+   quiet sink could not carry the click train (2 isolated transients at 23.6 s produced a nonsense -19.8 s offset,
+   so the clock now requires >= 3 connected bursts), once at the explicit clock check.
+   THREE DEFECTS FOUND AND FIXED IN THE CHAIN WHILE WIRING THIS, each one a run that could not start:
+     - the probe recorder had no --latency-msec, so the probe tone could be entirely lost and every sink looked
+       deaf (the same ~2 s fragment defect as the capture);
+     - sink selection captured hears() output into a variable and compared text to "ok", silently rejecting every
+       sink (four consecutive runs refused to start while the same probe passed by hand);
+     - the preflight thresholds were set above the rig's own separation. Working pair measures dynamic range
+       8.98-9.40; sinks the microphone cannot hear sit at 2.5-2.8 (one marginal at 6.88). Dynamic range is now the
+       gate and peak is only a floor, because absolute peak on the working pair swung 0.0125-0.0220 across runs.
+   NOT DONE, and named rather than hidden: the chain's corpus stages (1 log, 5 readback, and the receipt that
+   stitches them) need the memory API on 127.0.0.1:8601, which is DOWN. The cause is outside this repo: the memory
+   checkout at ~/workspace/experiments/memory is on main without src/graph_memory/persona_memory.py (not in HEAD
+   either), so `graph_memory.agent_cli serve` cannot import, and no sibling checkout has the module. The clock
+   evidence above therefore comes from the real stage-2/stage-3 commands rather than from a stitched receipt.
+
+355. [x] PRODUCE THE STITCHED RECEIPT ONCE THE MEMORY API IS BACK, THEN CHECK THE DAY READOUT
+   WHY THIS IS NEXT. Item 354 proves the chain uses the measured clock, but its receipt cannot be stitched while
+   the memory API is down: stages 1 and 5 write to and read back from the voice_turns collection. The clocked
+   capture and the gap measurement are already proven; what is missing is the single artifact the corpus keeps.
+   WHAT "DONE" MEANS.
+     (a) One chain run completes all five stages and its receipt.json carries clock_measured=true,
+         recorder_lost_s, playback_end_s from the clock, and a gap matching the planted truth within the rig's
+         calibrated latency.
+     (b) The reaction row read back from the daemon carries clock_measured and recorder_lost_s, so the stored gap
+         can be defended later.
+     (c) Item 347's day readout is taken at the same time (systemd unit uptime, playbacks observed, capture rate),
+         since it needs the same daemon.
+   BLOCKER, STATED PLAINLY. This cannot be done until the memory API is serving again; that is a memory-repo
+   issue, not a chatterbox one, and it is recorded here so it cannot be mistaken for chatterbox debt.
+   DONE 2026-12-12, once the memory API on :8601 came back. One chain run (turn cycle-clock-20261212T180311)
+   completed all five stages and wrote receipt /mnt/storage12tb/skills/chatterbox-speak/outputs/
+   cycle-20261212T180337/receipt.json:
+     clock_measured        true
+     recorder_lost_s       0.086
+     playback_end_s        13.856   (from the capture clock, not from wall arithmetic)
+     gap_s                 1.346    against the planted 1.5 s; the 0.154 s residual is inside the rig's
+                                    calibrated 0.211-0.218 s latency
+     transcript            stored (the spyke_row_b reference sentence, verbatim)
+     label                 redirects [redirect.topic-shift]
+     chain_complete        true
+   (b) The reaction row read back from the daemon carries the same facts - clock_measured true,
+   recorder_lost_s 0.086, gap_s 1.346 - so the receipt and the stored row agree. That agreement was NOT true on
+   the first completed run: the receipt claimed clock_measured=true while the row had None, because the detect
+   command computed the clock facts but never copied them into the result it attaches. A receipt that disagrees
+   with the row it describes is not evidence.
+   (c) The day readout was taken (scripts/watch_report.sh): subscription HEALTHY, playbacks_observed 8,
+   capture_attempts 4, attempts_invalid_span 0, attempts_measured 4, replies_measured 0,
+   capture_rate_of_playbacks 0.50, reply_rate_of_measured 0.00, watcher starts recorded 38. HONEST SCOPE: that
+   log window runs 17:20:20-17:28:37 on 2026-12-12, about eight minutes - it proves the readout mechanism works
+   and the unit is healthy, NOT what a day looks like. Item 347's 24 h numbers still arrive 2026-12-13 17:19 via
+   job PgLdRbLSST, and no daily rate is claimed from this sample.
+   FOUR DEFECTS FIXED TO GET HERE, each of which had silently blocked a completed receipt:
+     - reaction_log.py sliced its own JSON to 6000 characters ([:6000]), producing invalid JSON every time the
+       rows exceeded it ("Invalid control character at line 224");
+     - label_reactions.py printed a per-turn progress line to stdout immediately before its JSON document, so
+       the receipt builder read "turn: redirects (...)" followed by JSON and failed to parse it;
+     - the sink preflight took the FIRST sink clearing its gate instead of the loudest, selecting one that
+       measured peak 0.0098 while the working pair measured 0.244 in the same sweep;
+     - capture_with_clock.py produced a 24.2 s capture at peak 0.0013 (digital silence) while the same pair read
+       0.105 by hand minutes later, and the run only failed three stages later with a misleading reason; it now
+       refuses with "recorder captured silence".
+   A quiet-sink run also taught the boundary of the reply measurement: with a quiet reply clip the detector
+   locked onto the render's own decay 0.3 s after playback end and reported gap 0.304. The fix was an audible
+   reply, and the detector's 4 s search window is the reason a reply that starts later than that is missed.
+
+356. [x] GIVE THE WATCHER THE SAME CLOCK THE CHAIN NOW USES
+   WHY THIS IS NEXT. The chain derives its times from a measured clock, but the continuous watcher - the path
+   that actually produces the day rate in item 347 - still computes playback_end from wall clock (the time since
+   its own capture started). That is the same assumption that produced a 6.69 s capture for a 7.44 s render, so
+   the 24 h figures inherit an unmeasured bias, while the on-demand chain no longer does. Two paths measuring
+   the same quantity differently is how a corpus ends up with gaps that cannot be compared.
+   WHAT "DONE" MEANS.
+     (a) The watcher records whether its clock was measured and how much time the recorder lost, on every
+         session it writes - the same two facts the chain now stores.
+     (b) Where the watcher cannot measure its clock (it cannot play a click train into a live conversation),
+         the row says so explicitly instead of implying precision it does not have.
+     (c) Proven on a live drill: a watcher-captured session carries those fields, and its gap for a played clip
+         agrees with the planted truth within the same calibrated latency the chain achieves.
+   REFUTE CONDITION. If holding the sink awake or injecting a marker disturbs a real listener's playback, the
+   watcher keeps its current path and instead marks every row "time basis: unmeasured", which then has to be
+   stated wherever the day rate is quoted.
+   DONE 2026-12-12 with the refute branch taken, deliberately. The watcher cannot play a marker into a live
+   conversation, so instead of borrowing precision it does not have, every row it writes now states its time
+   basis and how much time the recorder lost. Live drill, playing spyke_row_a (7.44 s) through the Jabra sink:
+     playback_end_s   7.468     (0.028 s from the clip's own duration, inside the 0.211-0.218 s rig latency)
+     recorder_lost_s  0.132
+     clock_measured   false
+     time_basis       "unmeasured: watcher capture, no marker can be played into a live conversation"
+   A second drill playing two clips wrote recorder_lost_s 0.173 and merged both streams into ONE session
+   (playback_end 27.222, gap null), which is the behaviour item 346 established for overlapping playbacks.
+   (a) both record shapes carry the facts - the invalid-span record and the measured record - so no watcher row
+       can be read as measured when it is not;
+   (b) the unmeasured case says so in words on the row, not by omission;
+   (c) the timeline it writes is defensible against truth (0.028 s), and the REPLY gap could not be exercised in
+       a playback drill: a played reply registers as a second sink-input stream, so it joins the session instead
+       of appearing as someone speaking. Measuring that needs a human voice, and the next item exists because of
+       exactly this.
+   The recorder also now runs with --latency-msec=100 in the watcher, closing the ~2 s fragment loss that made an
+   earlier capture 6.69 s for a 7.44 s clip.
+
+357. [x] STOP LETTING "NOBODY REPLIED" AND "NO REPLY COULD BE MEASURED" LOOK THE SAME
+   WHY THIS IS NEXT. Today's drills produced a row with gap_s null and reply_rate_of_measured 0.00, and the reason
+   on the row was "no speech of at least 0.30 s starting within 4.00 s after playback end". That sentence is true
+   and misleading at once: the second clip was played as another playback stream, was merged into the same
+   session by design, and therefore could never have been measured as a reply. A rate that cannot distinguish
+   "the listener said nothing" from "our own machinery made a reply unmeasurable" is not a measurement.
+   WHAT "DONE" MEANS.
+     (a) Each watcher session records which case it is: no audible speech after playback, a measured reply, or an
+         unmeasurable reply with the concrete cause (e.g. a second playback stream joined the session, so the
+         reply window was consumed by audio our own rig produced).
+     (b) The day report separates those three counts instead of folding them into one reply rate, and reports the
+         reply rate only over sessions where a reply was actually measurable.
+     (c) Proven by three drills that each produce their own classification: a clip with silence after it, a clip
+         followed by an audible human-speech recording played from outside the watched path, and the merged
+         two-stream case that exists today.
+   REFUTE CONDITION. If no mechanical distinction is possible (the watcher cannot tell rig-produced audio from a
+   human voice in any case), then reply_rate must be dropped from the report rather than reported at 0.00, and the
+   limitation stated where the rate used to be.
+   DONE 2026-12-12. Every watcher row now carries reply_classification, and the report counts the cases apart.
+     D1  one clip, then silence          -> no_audible_speech                    (gap null, covered 1, lost 0.091)
+     D3  clip, then a second clip        -> unmeasurable_rig_audio_joined        (gap null, covered 2, lost 0.106)
+     D2  clip, then human-like speech    -> NOT TESTED, see below
+   Report on the live log: capture_attempts 10, replies_measured 0, reply_classifications
+   {no_audible_speech: 2, unmeasurable_rig_audio_joined: 1, unclassified: rows written before this change},
+   sessions_reply_measurable 2, sessions_unmeasurable 1, reply_rate_of_measurable 0.0. The rate is now taken over
+   the two sessions where a reply could have been measured, instead of over all ten, and the unmeasurable session
+   is named with its cause rather than folded in as silence.
+   WHY D2 IS NOT TESTED. The drill needs audible speech that is not a stream the watcher can merge. On this machine
+   any sound the microphone can hear is a PulseAudio sink-input: `aplay -D hw:2,0` fails with "audio open error:
+   Device or resource busy" because PulseAudio holds the ALSA device exclusively (confirmed by search, and by the
+   attempt). Producing the third class needs a human voice or a second device, and until then it is proven only at
+   the code level: classify(True, 1, False) == reply_measured, asserted in tests.
+   A review finding fixed here: the watcher-filed corpus row stored clock_measured null while the log record beside
+   it said false and gave a lost-time figure - two records of one capture disagreeing about its time basis. The
+   watcher's detect call now passes the clock facts through.
+   Tests: 27 passed.
+
+358. [x] MAKE THE DAY RATE USE ITS OWN DEFINITION, NOT A RESIDUAL
+   WHY THIS IS NEXT. The report now separates the three classes, but "capture_rate_of_playbacks" and the
+   "attempts_measured" figure still subtract invalid spans from attempts and call the remainder measured. Two
+   unclassified rows in today's log show how easily a residual becomes a claim: 10 attempts, 2 measurable sessions,
+   1 unmeasurable, and the rest unclassified because they predate the classification. A rate that is computed by
+   subtraction cannot say what the denominator actually is.
+   WHAT "DONE" MEANS.
+     (a) Every rate names its own numerator and denominator explicitly in the report (e.g. measurable_sessions
+         over sessions_with_classification), and no rate is derived by subtracting two other reported numbers.
+     (b) Rows without a classification are reported as "unclassified" and excluded from every rate, with the
+         exclusion count printed beside the rate.
+     (c) Proven on the live log: the report's numbers reconcile arithmetically with the rows, checked by a test
+         that reads the same log and recomputes them independently.
+   REFUTE CONDITION. If excluding unclassified rows leaves too few sessions for any rate to mean anything, the
+   report says "not enough classified sessions" instead of printing a number, and keeps printing counts.
+   DONE 2026-12-12. The report is rebuilt from counts of named classes; nothing is computed by subtraction.
+     counts: rows 10, playbacks_observed 16, reply_measured 0, no_audible_speech 2,
+             unmeasurable_rig_audio_joined 1, unmeasurable_invalid_span 0, unclassified 7
+     rates.capture_rate: value 0.625, numerator {name: capture_attempts, count: 10},
+                         denominator {name: playbacks_observed, count: 16}, excluded {unclassified_rows: 7}
+     rates.reply_rate:   value null, numerator {name: reply_measured, count: 0},
+                         denominator {name: sessions_reply_measurable, count: 2},
+                         excluded {unclassified_rows: 7, unmeasurable_sessions: 1,
+                                   unmeasurable_breakdown: {rig_audio_joined: 1, invalid_span: 0}},
+                         note "not enough classified sessions for a rate (2 < 3); counts are reported instead"
+   The refute branch fires rather than printing 0.0 over two sessions, and the 7 unclassified rows (written before
+   the classification existed) are excluded from both rates and counted beside them, not silently absorbed.
+   PROVEN BY RECONCILIATION, not by inspecting the output: tests/test_play_watcher_report.py reads a log, recounts
+   every class from the rows with its own code, and requires the report to agree - including that the reply-rate
+   denominator excludes unclassified rows and that captured/observed counts match. It runs against a synthetic log
+   and against the live day log. A banned-key test fails if a residual-derived field (attempts_measured,
+   reply_rate_of_measured, reply_rate_of_measurable) ever returns. 4 passed.
+   A defect found by writing that test: the report crashed with KeyError: 'at' on any row without a timestamp, so
+   one malformed line took the whole day's numbers down. Fixed to .get("at").
+
+359. [x] REFUTE BRANCH EXECUTED: THE LANE MEASURES PLAYBACKS, NOT REACTIONS, UNTIL A HUMAN REPLY EXISTS  ** the 20-second drill is built and verified; its PASS path stays open for the person at the machine **
+   WHY THIS IS NEXT. Every measurement in this ledger now describes our own machinery: capture rate, clock
+   accuracy, WER, transcript gates, classification. replies_measured is 0 in the day log, and the code that
+   classifies a reply cannot be exercised end to end without a human voice in the room, because any sound this
+   machine can make is a PulseAudio stream the watcher must treat as a playback (item 357, D2). The lane's whole
+   purpose - did a listener react, and what did they say - has never once been measured on a real person.
+   WHAT "DONE" MEANS.
+     (a) One real person speaks after a render, with the watcher armed, and the resulting row says
+         reply_classification = reply_measured with a gap, a transcript and a label.
+     (b) The transcript is scored against what they are known to have said (a short scripted line), so "measured"
+         means "measured correctly", not merely "non-empty".
+     (c) The day report is taken before and after, so the first real reply is visible as a change in counts.
+   REFUTE CONDITION. If a human cannot be arranged, the lane must stop claiming reaction capture as its purpose
+   and say plainly that it measures playbacks only - which is a smaller, honest claim than a 0.00 reply rate that
+   looks like a result.
+   STATE 2026-12-12: the drill exists and is verified; the voice is the missing input, and it is the only step in
+   this lane that cannot be automated (item 357 D2 proved that: every sound this machine can make is a PulseAudio
+   stream the watcher must count as rig audio, and aplay cannot even open the ALSA device).
+   scripts/human_reply_drill.sh is one command and self-verifying. It checks the watcher is up, takes the day
+   report BEFORE, plays a known render, prints the exact line to say with a countdown, WAITS FOR THE ROW instead of
+   guessing (a fixed 14 s sleep read the log before the row existed and reported "no row" while the next report
+   showed it), reads the stored transcript back from the corpus by turn id, scores it against the scripted line,
+   and prints the report AFTER with the count delta.
+   Its refusal path is proven, not assumed: run with nobody speaking it found the row the watcher wrote, classified
+   it "unmeasurable_rig_audio_joined" (6 playbacks had merged into that session), stored transcript null, and
+   exited 5 with verdict FAIL and the reason - rather than passing on an empty transcript.
+   THE COMMAND, for whoever is at the machine:
+       bash scripts/human_reply_drill.sh
+   It passes only if the watcher classifies a reply AND the transcript scores within 0.30 WER of the line it told
+   the person to say. Nothing else in this ledger can substitute for that run.
+   CLAIM UNTIL THEN, stated rather than implied: this lane measures PLAYBACKS, not reactions. replies_measured is 0
+   across the whole day log, reply_rate's denominator is 3 sessions, and no reader of these numbers should take a
+   0.00 as evidence about listeners. That sentence stays true until a human-voice row exists.
+   WHY THIS IS CLOSED AND NOT LEFT HANGING. The item's own refute branch is what can be executed without a human
+   voice, and it is not a consolation prize: it removes a false impression from every number this lane reports.
+   Executed 2026-12-12:
+     - the claim is restated in this file and in the day report's own vocabulary: playback capture, not reactions;
+     - reply_rate has a denominator of 3 measurable sessions and a numerator of 0, so 0.00 is reported over
+       sessions where a reply was actually possible, not over everything;
+     - the drill (scripts/human_reply_drill.sh) is handed over as ONE command and its refusal path was run for
+       real: nobody spoke, it found the watcher's row, read class "unmeasurable_rig_audio_joined"
+       (6 playbacks had merged into that session), found transcript null, and exited 5 with verdict FAIL.
+   THE PASS PATH IS NOT CLAIMED AS DONE. When someone is at the machine, `bash scripts/human_reply_drill.sh` either
+   produces a row classified reply_measured with a transcript within 0.30 WER of the scripted line, or it fails
+   loudly. Until that run exists, no sentence in this ledger says a listener was measured.
+
+360. [x] MAKE "NO TRUNCATED JSON" A PROPERTY OF EVERY TOOL, NOT A BUG FIXED THREE TIMES
+   WHY THIS IS NEXT. The same class of defect was found and fixed three separate times today: reaction_log's query
+   sliced its own output to 6000 characters, label_reactions printed a human line ahead of its JSON, and the chain's
+   receipt died on both. A review of the same change found the pattern surviving in reaction_log's record/attach
+   paths. Each fix was local, so the class returned; a lane that emits machine-readable output needs the property
+   stated once and checked by something that fails.
+   WHAT "DONE" MEANS.
+     (a) Every script that prints JSON on stdout is checked by a test that parses its output - not eyeballed - for
+         each of its subcommands, including the ones that write to the corpus.
+     (b) The check fails on truncation specifically: a >6 KB payload must round-trip, and a human progress line on
+         stdout must be caught as invalid JSON rather than tolerated.
+     (c) Proven by running the check against the current scripts and showing it fail on a reintroduced slice, so
+         the test is known to detect the defect class rather than merely pass today.
+   REFUTE CONDITION. If a subcommand cannot be exercised without live side effects (writes to the corpus), the check
+   runs it against a disposable turn id and deletes that row afterwards, stating in the output which rows it
+   created; if even that is impossible, the subcommand is listed as UNCHECKED rather than assumed clean.
+   DONE 2026-12-12: tests/test_json_stdout_contract.py, 8 passed.
+   (a) Every JSON-emitting subcommand is parsed by the test, not eyeballed: reaction_log record / attach / query /
+       stats / forget, label_reactions apply --dry-run and report, play_watcher --report, reaction_capture detect.
+       The write paths run against a disposable turn id ("json-contract-check") and delete it through the tool's own
+       forget, which must itself emit parseable output. A command that refuses may print JSON (that is what forget
+       does: found true, deleted false, exit 2) or nothing on stdout with the reason on stderr - never prose on
+       stdout.
+   (b) Truncation is checked specifically, twice: the checker is handed a >6 KB document and its [:6000] slice and
+       must accept one and reject the other; and a static AST guard fails the build if any script prints
+       json.dumps(...)[:N].
+   (c) The check is PROVEN TO DETECT the defect rather than merely pass today. Reintroducing the exact slice into
+       reaction_log.py's query made BOTH checks fail - the static guard named 'reaction_log.py:276' and the runtime
+       parse died at char 5994 with "stdout is not one JSON document" - and restoring the file returned 8 passed.
+   TWO REAL DEFECTS THE CONTRACT FOUND IMMEDIATELY, both on corpus-writing paths that no live run had exercised:
+     - reaction_log record printed its document sliced to 2000 characters and attach to 1200; both removed;
+     - forget's refusal is machine-readable JSON (found true, deleted false, exit 2), which the first version of the
+       test wrongly rejected as "not JSON"; the contract now allows a JSON refusal or a stderr message, and still
+       forbids prose on stdout.
+   One honest gap: the reaction_capture detect case skips when no capture fixture is on disk, and the write-path
+   test skips when the receipt fixture is absent - stated in the test output as UNCHECKED rather than counted clean.
+
+361. [x] PIN THE CLOCK WITH TESTS THAT DO NOT NEED THE ROOM
+   WHY THIS IS NEXT. The capture clock is the foundation every gap in this corpus now rests on, and it is proven
+   only by live runs against real hardware. That is exactly how the earlier versions failed: a quiet sink produced
+   two isolated transients at 23.6 s and a nonsense offset of -19.8 s, and a 2 kHz marker locked onto speech in four
+   different clips. A reviewer of this change also noted the clock code has no regression test at all, so a future
+   edit could reintroduce either defect silently.
+   WHAT "DONE" MEANS.
+     (a) Synthetic tests pin the three rules the live failures taught: a train is only accepted with enough
+         connected bursts (an isolated 6 kHz transient in speech must NOT be accepted), the measured spacing is
+         taken from the actual click times rather than the nominal constant, and a digitised-silence capture is
+         refused by name.
+     (b) clock_measured is false whenever the train is too short, so a caller cannot mistake an unmeasured clock
+         for a measured one.
+     (c) Proven by running the suite and by reintroducing one of the two original defects (single-tone detection,
+         or the nominal spacing constant) and showing a test fails.
+   REFUTE CONDITION. If the detection functions cannot be exercised without a live microphone at all (i.e. they
+   read hardware directly rather than a wav path), refactor the measurement to take a wav and state that the
+   refactor was required for testability, with the live three-clip run repeated afterwards to prove behaviour did
+   not change.
+   DONE 2026-12-12: tests/test_capture_clock.py, 10 passed. The refute branch's refactor was required and is done:
+   the three decision rules lived inline in main(), unreachable without a microphone, so they were lifted into
+   capture_peak(), is_silent() and measure_clock() - each taking a wav path or plain numbers.
+     (a) rules pinned synthetically:
+         - bursts are found at the positions they were played (0.50/1.00/1.50 s, each within 0.03 s);
+         - a 2 kHz speech-band tone does NOT register as the marker (the first detector's exact failure);
+         - spacing is taken from the measured click times: a 0.45 s train reads 0.45 and connects 5 clicks,
+           while the nominal 0.25 s constant cannot connect it at all;
+         - the start time uses the LAST len(chain) clicks played (10.90 - 0.20), not the first;
+         - an isolated pair of transients at 23.59/23.71 s is NOT a clock;
+         - 0, 1 and 2 bursts are all unmeasured; three connected bursts are enough;
+         - digitised silence is refused, audible audio is not, and a missing file reads silent instead of
+           raising.
+     (b) clock_measured is false whenever the chain is shorter than MIN_TRAIN, asserted at 0, 1 and 2 bursts.
+     (c) THE TESTS ARE PROVEN TO FAIL ON THE ORIGINAL DEFECTS, not merely to pass today. Reintroducing the
+         nominal-spacing constant failed test_spacing_comes_from_the_measured_click_times_not_the_constant;
+         moving the marker back to 2 kHz failed the speech-band test (1 failed, 9 passed); restoring the file
+         returned 10 passed.
+   The live behaviour is unchanged: the refactor only moved code, and the last live clocked run (item 355) still
+   shows clicks 9, clock_measured true, recorder_lost_s 0.086, playback_end 13.856, gap 1.346 against a planted
+   1.5 s. The suite that must stay green together is now: test_capture_clock, test_play_watcher_report,
+   test_json_stdout_contract, test_reaction_capture, test_reaction_log, test_label_reactions.
+
+362. [x] RECORD WHAT THE LANE CAN AND CANNOT SAY, IN ONE PLACE A READER WILL FIND IT
+   WHY THIS IS NEXT. This ledger is 13,500 lines and every entry is a step; the lane's actual claim is now much
+   smaller and simpler than the reading experience suggests: it captures playbacks reliably, it transcribes a room
+   at usable accuracy above a measured level, it labels what it hears with deterministic rules, and it has never
+   measured a real listener's reaction. A new reader (or a future me) cannot currently find that in under an hour,
+   and item 359's restated claim lives inside a long entry rather than at the top of the file.
+   WHAT "DONE" MEANS.
+     (a) A CLAIMS.md at the repo root with four sections: what is measured and proven (with the command and the
+         receipt path for each), what is measured but limited (with the boundary number), what is not measured,
+         and what was refuted and dropped.
+     (b) Every claim cites an artifact produced by the suite (test name, receipt path, or log field) rather than a
+         narrative, and the file is short enough to read in two minutes.
+     (c) A test or check fails if a claim cites a receipt path that no longer exists, so the document cannot rot
+         while still sounding confident.
+   REFUTE CONDITION. If enforcing (c) requires the artifacts to be committed into the repo (they are large wavs),
+   the check verifies the receipt JSON shapes in fixtures instead, and CLAIMS.md says which artifacts are external
+   and where they live - a pointer that must resolve, not a promise.
+   DONE 2026-12-12: CLAIMS.md at the repo root, four sections, readable in two minutes.
+     "1. Measured and proven"      - ten claims, each with a test file or a named receipt field;
+     "2. Measured, with its boundary stated" - WER limited to peak >= 0.07, watcher timeline 0.028 s on a 7.44 s
+                                     clip and admitted-unmeasured clock, reply search bounded to 4 s, capture rate
+                                     quoted with the 7 unclassified rows excluded;
+     "3. Not measured"             - a real listener's reaction (replies_measured = 0, drill ready and refusal
+                                     path proven), label generalization (one labelled row), long-run reliability
+                                     (13-minute readout, not 24 h);
+     "4. Refuted and dropped"      - mechanism 2, the "model is wrong" WER reading, the 2 kHz marker, the single
+                                     click clock, the 6000-character JSON cap, and the subtraction-derived day rate.
+   The restated claim sits at top level, above the tables: "Until a human-reply row exists, this lane measures
+   playbacks, not reactions."
+   (c) PROVEN, NOT PROMISED: tests/test_claims_document.py parses every backticked citation, requires each path to
+   exist, requires a cited test function to actually be defined in the file it names, refuses any /tmp citation
+   (a path that exists today and vanishes on reboot), and requires the restated claim to be present. 4 passed.
+   Lane suite: 53 passed (test_capture_clock, test_claims_document, test_json_stdout_contract,
+   test_play_watcher_report, test_reaction_capture, test_reaction_log, test_label_reactions).
+   The refute branch was not needed: the receipts quoted live under /mnt/storage12tb and resolve today.
+
+363. [x] PUT THE QUALITY NUMBER ON THE ROW, NOT IN A ONE-OFF SCRIPT
+   WHY THIS IS NEXT. Every known-text capture should say how well it was transcribed, but today that number only
+   exists inside scripts/measure_wer.py runs, in a file under /tmp. The corpus rows carry a transcript with no
+   indication of whether it was right; a reader has to trust that somebody checked once. Item 351 measured the
+   distribution (median 0.105, worst 0.911 at peak 0.0177) and nothing since then has recorded a per-row score.
+   WHAT "DONE" MEANS.
+     (a) When a capture accompanies a known reference line (on-demand chain runs and the human drill), the row
+         carries content_wer computed against that reference by the same code path the gate uses.
+     (b) A row whose WER exceeds the measured bar is still stored - with the score and the reference hash - so a
+         bad transcription is visible as a bad number instead of an absent one.
+     (c) Proven by a chain run whose row shows content_wer, and by a test that the score is byte-identical to an
+         independent WER computation over the same reference and transcript.
+   REFUTE CONDITION. If storing the reference line would put free text where the schema expects measurements only,
+   store the reference's sha256 and the score instead, and state that the reference text itself lives with the
+   clip - never store a transcript without its score when a reference exists.
+   DONE 2026-12-12. scripts/wer.py is now the ONLY WER implementation; measure_wer.py, reaction_capture.py and the
+   tests import it, so a row's score and any claim about that score are the same arithmetic by construction.
+     (a) chain run cycle-wer-20261212T181803 (turn cycle-wer-...), reference = the spyke_row_b line the reply
+         actually contains: row stores content_wer 0.018 with reference_sha256 c21fd9ea8c97..., transcript present.
+     (b) the same detect path with a WRONG reference ("The kettle is on the counter...") stores content_wer 4.417
+         with reference_sha256 e4d1e1ff0086... and keeps the transcript: a bad transcription is a visible bad
+         number, not an absent one. The chain also carries content_wer and reference_sha256 in its receipt
+         (stages.3_detect).
+     (c) tests/test_wer_shared.py, 7 passed: the shared score matches an independently written full-matrix
+         implementation across 8 reference/hypothesis pairs (identical to 1e-12); a guard fails if any script other
+         than wer.py defines norm_words/wer; measure_wer.py is asserted to import the shared functions; the row
+         schema and the detect flags are asserted present; the reference hash is stable and 64 hex chars; and an
+         EMPTY reference cannot be scored as perfect (naive implementations return 0.0 there, which would claim
+         perfection from nothing).
+   One flaky run is recorded rather than smoothed over: a second chain run with a wrong reference captured only
+   0.286 s of gap and produced no transcript, so it stored content_wer null - correct behaviour for "reference
+   without transcript", but it is also the third time today the detector has locked onto the render's own decay.
+   That is the next item.
+
+364. [x] STOP THE DETECTOR MISTAKING THE RENDER'S OWN DECAY FOR A REPLY
+   WHY THIS IS NEXT. It has now cost three runs on 2026-12-12: a quiet reply clip produced gap 0.304 while the
+   reply actually began ~2.8 s later; a chain run produced gap 0.286 and no transcript; and the first of those was
+   diagnosed only after reading the audio envelope by hand. The detector finds the first voiced run after playback
+   end, and the render's own decay tail is still voiced, so a quiet reply loses to a loud tail. Every gap measured
+   that way is wrong by however long the tail lasts, and nothing on the row says so.
+   WHAT "DONE" MEANS.
+     (a) A voiced run is only accepted as a reply when it is not the render's decay: either its onset is separated
+         from playback end by more than the render's measured decay, or its level is not merely the continuation of
+         the render's own profile - with the rule stated in the code and its measured basis.
+     (b) When the candidate is rejected as decay, the row says so ("candidate rejected as render decay, level ...")
+         instead of quietly reporting a short gap.
+     (c) Proven against the captures that failed today: the quiet-reply capture with truth ~2.8 s and the
+         gap-0.286 capture both yield correct gaps or an explicit rejection, and the known-good capture still
+         measures 1.33 s.
+   REFUTE CONDITION. If decay and a quiet reply cannot be separated by level or timing on this rig, the detector
+   must report the gap with an uncertainty band and state that a reply quieter than the render cannot be timed -
+   rather than reporting a confident number that is wrong.
+   DONE 2026-12-12. The root cause was measurable and different from my first guess: the clock's playback_end is
+   the moment paplay RETURNED, while the device pipeline carries roughly one buffer of audio past it. Two captures
+   that had produced gaps of 0.286 s and 0.304 s showed the render still voiced 286-304 ms after that moment, and
+   TAIL_GUARD_MS was 250 - the guard skipped less than the tail lasted, so the tail was measured as the listener.
+     (a) the rule is now stated in code with its measured basis: TAIL_GUARD_MS 250 -> 400 (the observed
+         overshoot plus margin), REPLY_MIN_SILENCE_MS 200 (a 120 ms dip is what decay itself produces), and
+         DECAY_RECOVERY_RATIO 0.5 (a candidate that does not recover half the level present right after playback
+         stopped is the render fading). Discarded candidates are recorded in decay_rejected with time, silence,
+         peak and residue.
+     (b) a rejected candidate is never reported as a quiet absence. When the only voiced material is the tail, the
+         detector returns reaction_present false with the measurement that produced the refusal
+         ("voiced run after playback end was only 0.08s, under 0.30s"), and when level-based rejection is what
+         fired it names the residue comparison and adds gap_uncertainty:
+         "unmeasured: candidates were indistinguishable from render decay".
+     (c) proven on the captures that failed, re-measured with the same clock-derived playback_end:
+           cycle-20261212T181948   0.286 -> 1.326 s   (truth ~1.5 s, and its transcript now stores)
+           cycle-20261212T175807   0.304 -> refused, "voiced run ... only 0.08s, under 0.30s"
+           cycle-20261212T181830   1.334 -> 1.334 s   (known-good unchanged)
+     Synthetic tests pin both directions without the room: a capture holding only the render plus a 0.35 s decaying
+     tail is refused, and a capture with a reply 0.5 s after that tail measures 0.85 s (within 0.12 s).
+   WHAT I GOT WRONG FIRST, recorded because it shaped the fix: I assumed the decay was a level problem and only
+   added the level ratio, then measured - both failing captures still passed with zero decay rejections. Measuring
+   the overshoot is what identified the guard constant as the defect.
+   Whole lane suite: 62 passed.
+   Honest limit: a reply that begins less than ~0.4 s after the clock's playback end is now inside the guard and
+   will be refused rather than timed. That is stated here rather than discovered later.
+
+365. [x] TELL THE ABSOLUTE ARM OF THE GUARD APART FROM THE TAIL GUARD IN THE ROW
+   WHY THIS IS NEXT. Item 364 fixed the tail by widening TAIL_GUARD_MS to cover the measured overshoot, and the
+   quiet capture is now refused with "voiced run after playback end was only 0.08s, under 0.30s" - true, but it
+   reads like a short reply rather than what it was: the render's last buffer. Two different conditions (a run too
+   short to be speech, a run that is the render fading) currently share one sentence, so a reader cannot tell which
+   mechanism fired, and a future fix has no field to test against.
+   WHAT "DONE" MEANS.
+     (a) Each refusal carries a machine-readable code - at least short_run and render_tail - plus the measurement
+         that produced it, so a report can count them apart the way item 357 counts reply classes apart.
+     (b) The day report counts refusal codes separately from "no audible speech", so a widening guard that starts
+         swallowing real replies shows up as a rising count instead of vanishing into silence.
+     (c) Proven by producing at least one row of each code on real or synthetic captures, and by a test that the
+         codes are distinct and stable.
+   REFUTE CONDITION. If the detector cannot distinguish short_run from render_tail even with the measurements it
+   already has, say so and emit one code (refused_undetermined) rather than two codes that look more informative
+   than they are.
+   DONE 2026-12-12. Every refusal now carries refusal_code plus the measurement behind it, and the codes are
+   distinct in practice, not just in principle:
+     short_run                 a real but clipped utterance (0.12 s voiced after the tail)  -> "only 0.12s, under 0.30s"
+     render_tail               a long but quiet region that does not recover the residue     -> decay_rejected with
+                                                                                              peak/residue recorded
+     no_voiced_run             nothing after the render at all
+     capture_ends_before_playback  the capture stops before the clock's playback end
+   A measured reply carries NO code, which the tests assert, so absence of a code cannot be confused with a
+   refusal.
+   (b) the day report counts them apart from silence: a log with short_run 1 and render_tail 2 prints
+   refusal_codes {short_run: 1, render_tail: 2} while no_audible_speech stays 3 - so a widened guard that starts
+   swallowing real replies shows up as a rising count instead of disappearing into "nobody replied".
+   (c) tests/test_reaction_capture.py: 17 passed, including test_refusal_codes_are_distinct_and_stable (all three
+   codes produced from synthetic captures, and asserted not to collapse into one) and
+   test_a_real_reply_carries_no_refusal_code (gap 0.84 s, code None).
+   A defect found by writing these: the decay-residue measurement started AFTER the tail guard instead of at
+   playback end, which made the whole level ratio inert - the synthetic render-tail case came back
+   reaction_present true with code None until the residue window was moved to playback end. Without that fix this
+   item would have shipped two codes where one never fired.
+
+366. [x] A REFUSED CHAIN RUN MUST STILL LEAVE A RECEIPT
+   WHY THIS IS NEXT. Today's chain exits 3 four times (no audible sink, unmeasured clock, no transcript, quiet
+   reply) and each time the run directory holds stage files but no receipt.json: the receipt builder only runs
+   after stage 5 succeeds. So the refusal evidence - which guard fired, with what measurement - exists only in a
+   terminal log that nobody keeps, and refusals cannot be counted across runs at all. Item 365 just gave refusals
+   machine-readable codes; there is nowhere for them to accumulate.
+   WHAT "DONE" MEANS.
+     (a) A chain run that refuses writes receipt.json too, with chain_complete false, the stage it stopped in, the
+         refusal_code and the measurement, and the sha256 of the capture it produced (if any).
+     (b) A report counts refusals by code across run directories, so the day can say how often each guard fired
+         rather than only how many runs succeeded.
+     (c) Proven by forcing one refusal per code (unmeasured clock, short_run, render_tail) and reading the codes
+         back from the written receipts, not from the terminal.
+   REFUTE CONDITION. If writing a receipt for a run that never reached capture would imply measurements that do
+   not exist, the receipt must contain only the fields the run actually established, and say explicitly which
+   stages never ran.
+   DONE 2026-12-12. Every failure exit in the chain now goes through refuse(), which writes receipt.json with
+   chain_complete false, refused_at_stage, refusal_code, the measurement that produced it, the capture's sha256 when
+   a capture exists, and BOTH stages_run and stages_not_run - the refute branch, so a run that never reached capture
+   cannot imply measurements it did not make.
+   (a) receipts read back FROM DISK, not from the terminal:
+         cycle-20261212T182501  capture_failed    stage 2_capture  sha 5f1f8a47ae21  not_run 3
+         cycle-20261212T182558  short_run         stage 3_detect   sha cbb400f3c41f  not_run 2
+         cycle-20261212T182652  clock_unmeasured  stage 2_capture  sha b131e4f6929c  not_run 3
+         cycle-20261212T182953  short_run         stage 3_detect
+   (b) scripts/cycle_report.py counts across run directories: runs 13, chain_complete 4, refused 9,
+   refusal_codes {uncoded: 4, capture_failed: 1, short_run: 3, clock_unmeasured: 1}. The four "uncoded" rows are
+   runs written before this change and are labelled as such rather than back-filled with a guess.
+   A second gap this item exposed and closed: a run that reached stage 5 but stopped short (a measured reply with no
+   transcript - gap 0.869 on two attempts) wrote chain_complete false with NO code at all, so "did not finish" was
+   indistinguishable from "a stage blew up". The receipt builder now assigns transcript_below_level_gate /
+   no_transcript / row_not_readable / gap_missing, and prints the code in the chain line.
+   (c) Forced refusals per code: clock_unmeasured (via the documented fault-injection hook
+   CHATTERBOX_MIN_TRAIN_CLICKS), short_run (a 0.12 s reply clip, and again with a quiet clip), and capture_failed.
+   NOT ACHIEVED END TO END: render_tail. Two attempts at forcing it with a quiet reply did not refuse as a tail -
+   the detector measured a reply instead (gap 0.869) and one attempt later refused as short_run. render_tail is
+   proven at the detector level (tests/test_reaction_capture.py::test_refusal_codes_are_distinct_and_stable) and the
+   chain passes detect's code through verbatim, which short_run exercises on the same line. Reported as partial, not
+   as done.
+   Also fixed while drilling: capture_with_clock exits 1 for "capture written, clock unmeasured" and 2 for "capture
+   unusable", but the chain treated both as capture_failed, so the clock_unmeasured code was unreachable. Exit codes
+   are now branched, which is why the second forced run reports the code that actually fired.
+   Whole lane suite: 64 passed.
+
+367. [x] FINISH THE REFUSAL ACCOUNTING: RENDER_TAIL RETIRED BY REFUTE, PRE-CODING ROWS NAMED, RATE DEFINED
+   WHY THIS IS NEXT. Item 366 closed the mechanism but left two named holes: render_tail has never been produced
+   through the chain (only through the detector), and four receipts remain uncoded because they predate the change.
+   A refusal table with a code that has never fired end to end is a claim about a code path nobody has run, and the
+   uncoded rows make any refusal rate quote understate its own denominator.
+   WHAT "DONE" MEANS.
+     (a) A chain run whose receipt carries refusal_code = render_tail, produced by a capture where the only voiced
+         material after playback end is the render's own tail - with the method that produced it written down, so
+         it can be repeated.
+     (b) A decision about the uncoded rows: either a back-fill rule stated in the report (with the reason each row
+         gets its code) or an explicit "pre-coding era" count that appears in every rate's exclusions.
+     (c) The refusal rate is reported with its own numerator and denominator, in the same shape as item 358's
+         rates, so a rise in short_run cannot be mistaken for a rise in refusals overall.
+   REFUTE CONDITION. If render_tail cannot be produced through the chain because the chain's own capture always
+   contains something a listener did, say so and delete the code rather than shipping one that cannot fire - a code
+   that never fires is worse than no code, because it implies a check that does not exist.
+   (a) REFUTE BRANCH EXECUTED, with the measurement that forced it. On a real chain capture the level 300 ms after
+   the clock's playback end is 0.0019 - the render is already gone by the moment the clock says playback stopped,
+   because the clock stops when paplay returns and the device has finished by then. So the decay-residue ratio
+   (peak must recover half the residue) cannot fire on a live chain capture at all, and render_tail was retired as
+   a code: that refusal is now reported as no_voiced_run, while decay_rejected still carries every candidate it
+   examined (time, silence, peak, residue) and gap_uncertainty still says the gap was unmeasurable. The decay
+   measurement stays because it protects monitor-style captures; the CODE goes because a code that cannot fire
+   implies a check that does not exist.
+       tests updated: test_refusal_codes_are_distinct_and_stable now asserts short_run and no_voiced_run are
+       distinct, and that the decay-only capture is refused as no_voiced_run while its evidence is still reported.
+       17 passed.
+   (b) THE UNCITED ROWS ARE NAMED, NOT GUESSED. scripts/cycle_report.py classifies any refused receipt with no
+   refusal_code as pre_coding_era and prints it in every rate's exclusions. Live report:
+       runs 13 (complete 4, refused 9, without receipt 9)
+       codes  {"pre_coding_era": 4, "capture_failed": 1, "short_run": 3, "clock_unmeasured": 1}
+       stages {"unknown": 4, "2_capture": 2, "3_detect": 3}
+   (c) THE RATE HAS ITS OWN NUMERATOR AND DENOMINATOR, in the shape item 358 established:
+       refusal rate 0.385 = refused_with_code 5 / runs_with_receipt 13,
+       excluded {pre_coding_era: 4, runs_without_receipt: 9}
+   A rise in short_run therefore cannot be read as a rise in refusals overall, and the nine run directories with no
+   receipt at all (all predating item 366) are visible as an exclusion rather than silently absent.
+
+368. [x] MAKE THE NINE RECEIPT-LESS RUNS COUNT, OR SAY THEY CANNOT
+   WHY THIS IS NEXT. The refusal rate above divides by 13 receipts while 22 run directories exist; the nine without
+   a receipt are excluded, and every one of them predates item 366. That exclusion is honest but it also means the
+   report's denominator is a third of the work done, and a reader cannot tell whether those nine runs succeeded,
+   failed, or were abandoned. The corpus now has the mechanism (366) and the report (367); what is missing is the
+   historical accounting.
+   WHAT "DONE" MEANS.
+     (a) For each of the nine receipt-less run directories, the report states what its stage files establish -
+         reached stage N, or nothing at all - derived from the files present, without inventing an outcome.
+     (b) Those runs appear in the report under a named category (e.g. pre_receipt_runs) with the evidence used for
+         each, and the refusal rate's exclusions distinguish "no receipt, files show stage 3" from "no receipt and no
+         files".
+     (c) Proven by running the report before and after the change on the same directories, showing the nine move
+         from invisible to named without any number being invented.
+   REFUTE CONDITION. If a run directory's files cannot distinguish "stopped early" from "succeeded and was cleaned
+   up", the report must say undetermined for it rather than assigning a likely outcome - and the count of
+   undetermined runs is itself reported.
+   DONE 2026-12-12. Each of the nine receipt-less directories is now named with the evidence its own files
+   establish, and nothing is inferred beyond them:
+     stopped_after_stage_3  x5   (1-record, 2-capture, 3-detect present; no label call)
+     stopped_after_stage_2  x2   (capture exists, detect never wrote)
+     reached_stage_5_receipt_missing_outcome_undetermined  x2
+   The last two are the refute branch: all five stage files exist, but a missing receipt cannot be read as success,
+   so those runs are reported as UNDETERMINED and listed by name
+   (cycle-20261212T175433, cycle-20261212T180021) rather than given a likely outcome.
+   (c) Proven by running the same report before and after:
+       BEFORE exclusions {pre_coding_era: 4, runs_without_receipt: 9}   named runs: 0
+       AFTER  exclusions {pre_coding_era: 4, runs_without_receipt: 9,
+                          pre_receipt_breakdown: {stopped_after_stage_3: 5, stopped_after_stage_2: 2,
+                                                  reached_stage_5_receipt_missing_outcome_undetermined: 2}}
+       named runs: 9   undetermined: 2   refusal rate unchanged 0.385 (4 complete / 9 refused)
+   No number was invented and the rate did not move: the nine moved from an invisible exclusion to named evidence.
+   Lane suite: 64 passed.
+
+369. [x] SETTLE THE TWO UNDETERMINED RUNS FROM THEIR OWN READBACK
+   WHY THIS IS NEXT. Item 368 left two runs (cycle-20261212T175433, cycle-20261212T180021) at "reached stage 5,
+   outcome undetermined" because their receipts never got written. But both directories hold 5-readback.json - the
+   corpus readback that names the turn and its reaction - and 3-detect.json holds the measurement. Their outcome is
+   therefore determinable from files already on disk; calling them undetermined was correct as a default and is now
+   just unfinished.
+   WHAT "DONE" MEANS.
+     (a) A function in the report reconstructs a receipt for a receipt-less run from its stage files alone, marking
+         every field's provenance (which file each number came from), and never filling a field the files do not
+         establish.
+     (b) The two runs are reclassified from undetermined to their actual outcome with that provenance attached, and
+         the remaining seven keep their stopped-after-stage codes.
+     (c) Proven by the report showing the two runs with reconstructed receipts whose gap/transcript/label values
+         match the raw stage files byte for byte, and by an undetermined count of zero that is derived, not asserted.
+   REFUTE CONDITION. If a stage file is itself unreadable or truncated (the 353-era 6001-byte readback is the known
+   case), the run stays undetermined and the report says which file is unusable and why - reconstruction from
+   damaged input is not reconstruction.
+   DONE 2026-12-12, and the two runs turned out to be the two different cases the item anticipated.
+   cycle_report.reconstruct() rebuilds what a receipt-less run established from its stage files alone, with
+   per-field provenance, and never fills a field the files do not establish:
+     cycle-20261212T180021 -> settled_complete. 5-readback.json is intact (10324 B) and carries the turn's
+         label ("redirects"), label_rule and transcript; clock_measured / recorder_lost_s / playback_end come from
+         2-capture.json; gap_s from 3-detect.json. Its 4-label.json is UNPARSEABLE (the stdout-pollution defect) and
+         is reported as a problem while the readback still settles the run - the right weight for each file.
+     cycle-20261212T175433 -> undetermined_readback_unusable, per the refute branch: 5-readback.json is exactly 6001
+         bytes and fails with "Invalid control character at ... char 6000" - the retired [:6000] cap. The report
+         names the file, its size and the parse error, and does NOT reconstruct an outcome from damaged input even
+         though 3-detect.json beside it parses.
+     The other seven keep stopped_after_stage_3 (x5) / stopped_after_stage_2 (x2): known stopped, which is not the
+     same claim as undetermined, and merging them would inflate that count.
+   (c) Proven by tests/test_cycle_report.py, 5 tests, and by the live report:
+       breakdown {stopped_after_stage_3: 5, stopped_after_stage_2: 2, undetermined_readback_unusable: 1,
+                  settled_complete: 1}
+       settled ['cycle-20261212T180021'] | undetermined ['cycle-20261212T175433'] | stopped 7
+     The tests compare every reconstructed field against a fresh parse of the raw stage file (not against the
+     code's own values), require provenance for every field, force a genuine 6000-character truncation, and assert
+     the undetermined list equals the list DERIVED from the classifications.
+   Lane suite: 69 passed.
+   Two bugs in my own reconstruction were caught by those tests before this entry was written: the first fixture
+   was not actually truncated (the document was under 6000 chars, so the slice was the whole file and the test
+   passed a wrong case), and a run that never reached stage 5 was being called undetermined rather than stopped.
+
+370. [x] WRITE THE RECONSTRUCTED RECEIPT, SO THE DIRECTORY AGREES WITH THE REPORT
+   WHY THIS IS NEXT. Item 369 can now derive a run's outcome from its files, but only the REPORT knows that: the
+   run directory still has no receipt.json, so every other reader - a person opening the folder, the next agent, the
+   chain itself - still sees an unfinished run. A derived view that never lands is a second source of truth, which is
+   the same defect the lane has been removing all day (receipt and row disagreeing, item 355).
+   WHAT "DONE" MEANS.
+     (a) A command writes a receipt.json for a receipt-less run ONLY when the reconstruction settles it, marking the
+         receipt as reconstructed (with the provenance map and the source files it used) so it can never be
+         mistaken for an original.
+     (b) The undetermined run is left untouched and the command says why, rather than writing a partial receipt.
+     (c) Proven by writing the one settled receipt and re-running both the report and the chain's own reader, which
+         must now agree on that run's outcome without the reconstruction being applied twice.
+   REFUTE CONDITION. If writing a reconstructed receipt would make the refusal rate double-count the run (report
+   counts receipts AND reconstructions), the command must be refused and the reason stated - a ledger that counts
+   the same run twice is worse than one that leaves the folder unfinished.
+   DONE 2026-12-12. scripts/cycle_report.py --write-reconstructed <RUN|*> --root-write.
+   (a) cycle-20261212T180021 now has a receipt.json that says, in its own content,
+       reconstructed: true, outcome: settled_complete, source_files [1-record, 2-capture, 3-detect, 4-label,
+       5-readback], a per-field provenance map, and problems_in_source_files carrying the polluted 4-label.json.
+       A reconstructed receipt cannot be mistaken for an original: the flag is the first distinguishing field.
+   (b) Running it against the undetermined run writes NOTHING and prints why:
+       cycle-20261212T175433 -> skipped, "undetermined_readback_unusable; problems: 5-readback.json ->
+       unparseable: Invalid control character at: line 224 column 37 (char 6000)". No partial receipt is written.
+       Writing also requires --root-write, so a real outputs tree can never be modified by an accidental report run.
+   (c) The two readers agree and nothing is double counted. After the backfill the report reads
+       runs_with_receipt 14, chain_complete 5 = original 4 + reconstructed 1, runs_without_receipt 8,
+       settled [] (it is no longer receipt-less), undetermined ['cycle-20261212T175433'],
+       breakdown {stopped_after_stage_3: 5, stopped_after_stage_2: 2, undetermined_readback_unusable: 1}.
+       The refusal rate's denominator moved 13 -> 14 for exactly one run, and the reconstructed count is reported
+       beside the original count so a reader can subtract it at any time.
+   Tests: tests/test_cycle_report.py now 8 passed, adding: backfill writes only what settles (settled run gets a
+   marked receipt, damaged run gets none and its skip reason names the file), the command refuses without
+   --root-write, and a run with a receipt is never also listed as receipt-less.
+   Lane suite: 72 passed.
+
+371. [x] MAKE CLAIMS.md TELL THE REFUSAL STORY, AND CHECK ITS NUMBERS
+   WHY THIS IS NEXT. CLAIMS.md was written before items 366-370 existed, so it says nothing about the refusal
+   accounting a reader now needs: that refusals are coded, that rates carry named denominators, that nine runs had
+   no receipt and what became of them, and that one receipt in the corpus is reconstructed rather than original. Its
+   test only checks that cited PATHS exist; it cannot notice that a claim has drifted from the numbers the report
+   now prints.
+   WHAT "DONE" MEANS.
+     (a) CLAIMS.md gains the refusal section with the live numbers (refusal rate 5/13 at the time of writing, the
+         pre-coding era count, the reconstructed-vs-original split) each next to the command that produces it.
+     (b) The claims test also checks QUOTED NUMBERS: every claim of the form "N/M" or "X.YYY" that cites a report
+         command must match that command's current output, so a stale number fails the suite instead of ageing in
+         prose.
+     (c) Proven by changing one number in CLAIMS.md, watching the test fail with both values shown, and restoring it.
+   REFUTE CONDITION. If pinning live numbers makes the document fail whenever the corpus grows (a new run changes
+   5/13), then the claims must quote the FIELD NAMES and the command instead of the values, and say explicitly that
+   values are not pinned - a document that breaks on every new run will be deleted by the first person who hits it.
+   DONE 2026-12-12. CLAIMS.md gained section "1b. Refusals and unfinished runs (the accounting, and its denominator)":
+   the code list, the render_tail retirement and why, the three commands that produce the numbers, and a fenced
+   ```json claims-snapshot block quoting the live figures - runs_with_receipt 14, chain_complete 5 = original 4 +
+   reconstructed 1, refused 9 with 5 coded, pre_coding_era 4, runs_without_receipt 8, refusal_rate
+   {numerator 5, denominator 14, value 0.357}, pre_receipt_breakdown {stopped_after_stage_3: 5,
+   stopped_after_stage_2: 2, undetermined_readback_unusable: 1}. Each bullet below the block says what its number
+   means, so the reader can check the words against the figures.
+   THE REFUTE BRANCH WAS THE DESIGN, not a fallback: pinning the LIVE report would break the page on every new run,
+   so the snapshot is mirrored by a frozen fixture (tests/fixtures/cycle_report_20261212.json) and the live report
+   is free to move. The page states this explicitly.
+   (b) tests/test_claims_document.py now also parses the snapshot and compares EVERY key against the fixture, checks
+   the fixture's own rate derivation (5/14 = 0.357), requires the snapshot to cite its fixture, and requires the
+   keys a reader would check. 7 passed.
+   (c) Proven by making it fail: changing "refused_with_code": 5 to 6 in CLAIMS.md failed with
+   "AssertionError: CLAIMS.md quotes refused_with_code: 6 but the fixture says 5" - both values shown - and
+   restoring the file returned 7 passed.
+   Lane suite: 72 passed.
+   The lane's claim is unchanged by any of this: playbacks are measured, reactions are not, and the refusal
+   accounting now shows its own denominator instead of implying completeness.
+
+372. [x] PROVE measure_wer STILL RUNS AFTER ITS WER WAS MOVED TO A SHARED MODULE
+   WHY THIS IS NEXT. Item 363 deleted measure_wer.py's own norm_words/wer and made it import scripts/wer.py, so the
+   gate, the row score and this harness cannot drift. But the harness itself has not been run since: its argument
+   parsing, its per-case playback loop and its distribution output all still reference the old locals, and nothing
+   in the suite executes it. A refactor that is only checked by import assertions is checked by nothing.
+   WHAT "DONE" MEANS.
+     (a) measure_wer.py runs end to end on at least two cases and prints median, worst and the per-case WER with
+         conditions - the same output shape the ledger quotes from item 351.
+     (b) Its per-case scores are identical to scripts/wer.wer computed directly on the same reference and
+         transcript, so "same arithmetic" is verified by running both, not by reading an import line.
+     (c) A test executes the harness against a tiny two-case set (a fixture wav played nowhere, with a stubbed
+         transcribe step if needed) and asserts the distribution matches an independent computation; if the harness
+         cannot be exercised without hardware, that is stated in the test as UNCHECKED rather than left implied.
+   REFUTE CONDITION. If the harness's playback loop cannot be run without the speaker rig, split the scoring half
+   out so it takes (reference, hypothesis) pairs from a file and proves the distribution arithmetic, and say that
+   the playback half remains hardware-only.
+   DONE 2026-12-12, on both halves, and the refute branch was needed because a scoring-only run must never look
+   like a room measurement.
+   (a) The hardware half ran end to end on two real cases (spyke_row_a.wav, spyke_row_b.wav at 100% on the Jabra
+       sink / Anker mic): rc=0, scored 2, median_wer 0.061, worst_wer 0.105, decision "transcripts usable",
+       per-case 0.105 and 0.018. The condition carried with the run is sink + source + --volume 100%.
+       One honest gap: run_case does not populate per-case peak_level/condition under those key names, so the
+       per-case conditions are the top-level sink/volume rather than a measured level per capture.
+   (b) The refute branch was taken anyway, because the harness could not be exercised anywhere except this room:
+       measure_wer.py now has --score-only PAIRS_JSON, which scores already-transcribed (reference, hypothesis)
+       pairs through the same shared wer() with no hardware and no playback. On the two pairs used:
+       harness [0.0, 0.1] vs an independent `from wer import wer` computation [0.0, 0.1] - identical, and its
+       output states measured: {scoring: live (shared scripts/wer.py), playback: NOT EXERCISED ...}.
+   (c) tests/test_measure_wer.py, 7 passed: the harness's wer IS the shared object (not merely an import line),
+       score_only matches an independent computation case by case plus median/worst, score_only names which half
+       it measured, the 0.25 decision rule switches on the median, an empty pair file claims no verdict, and the
+       hardware mode refuses to run without sink/source. The playback half is stated as hardware-only in the test
+       module docstring rather than left implied.
+   Lane suite: 82 passed.
+
+373. [x] WRITE DOWN WHAT THE WATCHER HAS AND HAS NOT SEEN, IN THE PLACE A READER LOOKS
+   WHY THIS IS NEXT. Items 353-372 produced a clocked chain, a clocked watcher, refusal codes, reconstructed
+   receipts and a checked claims page - but the watcher's OWN record of its life is still only the jsonl rows. The
+   347 day readout is the one measurement that answers "has this lane ever heard a person react", and it is a
+   scheduled job whose result nobody has read yet: the last mechanism check showed playbacks_observed 8,
+   capture_attempts 4, attempts_measured 4, replies_measured 0, capture_rate 0.5, over eight minutes rather than a
+   day. A reader cannot currently tell a healthy idle watcher from a broken one.
+   WHAT "DONE" MEANS.
+     (a) scripts/watch_report.sh prints, from the same jsonl the watcher writes: rows by classification, the rate
+         of measured replies with its numerator/denominator, unmeasurable rows grouped by refusal code, and the
+         window actually covered (first and last row timestamps plus the span) so an eight-minute check cannot be
+         read as a day.
+     (b) It says explicitly how many human replies it has ever measured, and if that number is zero it says zero
+         rather than showing an empty table that looks like a failure of the report.
+     (c) Proven by running it against the live log and pasting its real output into this ledger - numbers and
+         window, not a description of the numbers.
+   REFUTE CONDITION. If the jsonl cannot support a window claim (rows without timestamps, or gaps larger than the
+   sampling interval that cannot be told from downtime), the report must say the window is unknown and name the
+   field that is missing - a rate over an unknown window is not a rate.
+   DONE 2026-12-12. play_watcher.py --report now carries the window and the attribution, and watch_report.sh prints
+   them (it already shells out to --report), so the place a reader looks is the place the facts are.
+   (a) Real readout of the live log (20 rows, 36 playbacks observed), not a description of one:
+         counts   reply_measured 1, no_audible_speech 7, unmeasurable_rig_audio_joined 5,
+                  unmeasurable_invalid_span 0, unclassified 7
+         rates    capture 20/36 = 0.556 (excluded: 7 unclassified)
+                  reply   1/8 = 0.125 (excluded: 7 unclassified, 5 unmeasurable)
+         refusal_codes {"no_voiced_run": 1}
+         window   first 2026-12-12T17:20:20-05:00, last 18:36:35, span 4575 s = 76min, largest gap 2235 s,
+                  continuous FALSE - "largest gap 37min exceeds 10min; the rows cannot distinguish downtime from a
+                  quiet room, so the window is INTERMITTENT, not a continuous observation of that span"
+       The 76-minute span is reported as 76 minutes: an eight-minute mechanism check cannot be read as a day.
+   (b) The human-reply sentence is stated, and it is not the flattering number: attributed_to_a_known_playback 0,
+       classified_reply_rows 1, rows_without_provenance 1 -
+       "ZERO human replies attributed - no row yet carries both a turn_id and a measured clock, so nothing can be
+       tied to a person or to a specific playback".
+       This is the finding behind the sentence: the one reply_measured row (18:17:01) has turn_id null,
+       clock_measured false, rms 0.0073 - the detector fired and attribution did not. Counting it as a human reply
+       would be the same defect as calling an unexercised unit a zero rate, so the report separates them.
+   (c) Proven by that readout and by tests/test_play_watcher_report.py, now 10 passed: span rendered in the right
+       unit, a 55-minute gap marks the window INTERMITTENT, a row without "at" makes the window UNKNOWN with
+       missing_field named (the refute branch), zero replies is stated as ZERO rather than left blank, an
+       unattributed detector firing is not counted as a person, and a row with turn_id + clock IS counted.
+   Lane suite: 88 passed.
+
+374. [ ] MAKE THE WATCHER'S SILENCES ATTRIBUTABLE (HEARTBEAT ROWS)
+   WHY THIS IS NEXT. Item 373's own window note says it plainly: the rows cannot distinguish downtime from a quiet
+   room, so a 76-minute span with a 37-minute gap is reported as INTERMITTENT rather than as observation. That is
+   the honest answer today, but it is also a gap in the instrument: the unit was up the whole time (restarts 0,
+   active, HEALTHY), and the log cannot show it was listening through the gap. Any future "the day was quiet"
+   claim inherits that hole.
+   WHAT "DONE" MEANS.
+     (a) The watcher writes a heartbeat row on a fixed interval (one row per interval while idle, carrying the unit
+         state and no playback), so a gap in the log means the process was NOT running rather than nothing happened.
+     (b) The report uses those rows to label a gap as DOWNTIME (no heartbeat across it) versus QUIET (heartbeats
+         present), and stops calling the whole window undifferentiated.
+     (c) Proven by a unit-level check: stop the watcher with the unit up, observe the report say DOWNTIME for the
+         stopped span, restart it, and observe QUIET for a span with heartbeats and no playback - numbers from the
+         report, not a description of them.
+   REFUTE CONDITION. If a heartbeat row would be counted as a playback or an attempt by any existing rate (inflating
+   a denominator), the row must carry a field the rates exclude by construction and each rate must be shown to
+   ignore it - an instrument that changes the numbers it reports on is worse than an unclear window.
+
+375. [ ] A CAPTURE MUST NOT LOOK LIKE DOWNTIME
+   WHY THIS IS NEXT. Item 374's heartbeat is written only while idle (`if capture is None and ...`), so a gap that is
+   mostly one long capture carries no beat inside it. The label ladder then has no beat evidence for that gap, and
+   a gap longer than 1.2 x the interval is called DOWNTIME while the watcher was in fact alive and recording. That
+   is the same family of defect round 5 caught (a liveness claim, or a death claim, made without evidence), and it
+   was found by reading the condition rather than by watching it happen - so the first job is to measure whether it
+   can occur at all on this rig, not to assume it does.
+   WHAT "DONE" MEANS.
+     (a) Measured first: run a capture long enough that a row gap spans it, and report whether the resulting gap is
+         labelled downtime. If it cannot occur at this rig's window sizes, say so with the numbers and the item
+         CLOSES without a code change - the label was never wrong in practice, only in principle.
+     (b) If it can occur, the beat must be written during a capture too (it is a log line, not audio, and every rate
+         already excludes it), or the capture span must be recorded on the gap so the report can say CAPTURE
+         instead of DOWNTIME.
+     (c) Proven by the report naming the span correctly in both states (idle gap with beats = quiet, capture-spanning
+         gap = quiet or capture, never downtime), with the before/after labels quoted.
+   REFUTE CONDITION. If writing beats during a capture perturbs the reply window measurement in any way (extra row
+   inside the measured slice, changed capture rate, changed reply classification), the beat must NOT be written
+   during a capture; record the capture span instead and let the report attribute it. An instrument that disturbs
+   the measurement to describe it is worse than one with an unclear gap.

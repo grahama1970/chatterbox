@@ -77,6 +77,10 @@ class ReactionSignals(BaseModel):
     transcript_peak: float | None = None
     transcript_gate: float | None = None
     content_note: str | None = None
+    clock_measured: bool | None = None
+    recorder_lost_s: float | None = None
+    content_wer: float | None = None
+    reference_sha256: str | None = None
     reply_rms: float | None = None
     reply_zcr: float | None = None
     topic_reopened: bool | None = None
@@ -191,8 +195,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         row.plan.tags = list(args.tags)
     doc = row.model_dump(by_alias=True)
     doc["_key"] = _key(turn_id)
+    # Whole document, no slice. A [:2000] cap here produced invalid JSON for a turn whose plan carried tags
+    # and a long render path - the same defect class as the query cap, found by the stdout contract test
+    # (item 360) rather than by a user.
     print(json.dumps(_post("/store", {"collection": COLLECTION, "document": doc}) | {"row": doc},
-                     indent=2)[:2000])
+                     indent=2))
     return 0
 
 
@@ -216,7 +223,12 @@ def cmd_attach(args: argparse.Namespace) -> int:
                                transcript_model=args.transcript_model,
                                transcript_peak=args.transcript_peak,
                                transcript_gate=args.transcript_gate,
-                               content_note=args.content_note)
+                               content_note=args.content_note,
+                               clock_measured=(None if args.clock_measured is None
+                                               else args.clock_measured == "true"),
+                               recorder_lost_s=args.recorder_lost_s,
+                               content_wer=args.content_wer,
+                               reference_sha256=args.reference_sha256)
     if args.reply_audio:
         audio = Path(args.reply_audio)
         if not audio.is_file():
@@ -235,7 +247,7 @@ def cmd_attach(args: argparse.Namespace) -> int:
                        f"after store ({json.dumps(stored)[:200]})")
     print(json.dumps({"stored": stored, "verified_reaction": True,
                       "turn_id": args.turn_id,
-                      "channel": check["reaction"].get("channel")}, indent=2)[:1200])
+                      "channel": check["reaction"].get("channel")}, indent=2))
     return 0
 
 
@@ -273,7 +285,10 @@ FOR t IN @@coll
                                 "delivery": {k: (r.get("plan") or {}).get(k)
                                              for k in ("voice", "stance", "valence", "arousal", "tags")},
                                 "render": r.get("render"),
-                                "next_turn": r.get("reaction")} for r in rows]}, indent=2)[:6000])
+                                "next_turn": r.get("reaction")} for r in rows]}, indent=2))
+    # No output cap. A [:6000] slice here produced INVALID JSON whenever the rows exceeded 6000 characters
+    # (measured 2026-12-12: every chain receipt died on "Invalid control character at line 224", because the
+    # document's sha256 string was cut mid-token). A tool whose JSON can be truncated is not machine-readable.
     return 0 if rows else 1
 
 
@@ -343,6 +358,13 @@ def main() -> int:
     att.add_argument("--transcript-peak", type=float, help="reply peak level the transcript came from")
     att.add_argument("--transcript-gate", type=float, help="level gate in force when it was decided")
     att.add_argument("--content-note", help="why no transcript was stored, when that is the case")
+    att.add_argument("--clock-measured", choices=["true", "false"],
+                     help="whether the capture clock was measured (item 353) rather than assumed")
+    att.add_argument("--content-wer", type=float,
+                     help="word error rate of the stored transcript against a known reference")
+    att.add_argument("--reference-sha256", help="hash of the reference the score was computed against")
+    att.add_argument("--recorder-lost-s", type=float,
+                     help="seconds the recorder lost versus wall time; unmeasured time is not precision")
     att.add_argument("--topic-reopened", action=argparse.BooleanOptionalAction, default=None)
     att.add_argument("--listener-left", action=argparse.BooleanOptionalAction, default=None)
     att.set_defaults(func=cmd_attach)

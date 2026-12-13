@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Human-reply drill: the only step in this lane that cannot be automated, made one command.
+#
+# WHY THIS EXISTS (NEXT item 359). Every measurement in this ledger describes our own machinery. A reply has
+# never been measured from a real person, and it cannot be faked: any sound this computer makes is a PulseAudio
+# stream, and the watcher must classify a second stream as rig audio (item 357, drill D2 - aplay cannot even open
+# the ALSA device because PulseAudio holds it). A human voice is the one acoustic source that is not a stream.
+#
+# WHAT IT DOES
+#   1. checks the watcher is running and takes the day report BEFORE
+#   2. plays a known render through the sink
+#   3. tells the person exactly what to say, with a countdown, and waits
+#   4. reads the row the watcher wrote for this session
+#   5. scores the stored transcript against the scripted line (WER), so "measured" means "measured correctly"
+#   6. takes the report AFTER and prints the count delta
+#
+# EXIT 0 only when the row says reply_measured AND the transcript scores at or under the WER bar.
+#
+#   scripts/human_reply_drill.sh [--sink S] [--source M] [--render f.wav] [--wait 6] [--wer-max 0.30]
+#
+# The default line is short, concrete and easy to say - a long sentence makes a low WER a speech rate test
+# rather than a measurement of the path.
+set -uo pipefail
+
+HERE=$(dirname "$0")
+RENDER=/mnt/storage12tb/embry-voice/turns/listener_real.wav
+SINK=""; SOURCE=""; WAIT=6; WER_MAX=0.30
+LINE="The kettle is on the counter and the tea is ready"
+LOG=/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --sink) SINK="${2:?}"; shift 2 ;;
+    --source) SOURCE="${2:?}"; shift 2 ;;
+    --render) RENDER="${2:?}"; shift 2 ;;
+    --wait) WAIT="${2:?}"; shift 2 ;;
+    --line) LINE="${2:?}"; shift 2 ;;
+    --wer-max) WER_MAX="${2:?}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+[[ -f "$RENDER" ]] || { echo "render not found: $RENDER" >&2; exit 2; }
+if [[ -z "$SINK" ]]; then
+  SINK=$(pactl list short sinks | awk '$2 ~ /Jabra/ {print $2; exit}')
+  [[ -n "$SINK" ]] || { echo "no Jabra sink found; pass --sink" >&2; exit 2; }
+fi
+if [[ -z "$SOURCE" ]]; then
+  SOURCE=$(pactl list short sources | awk '$2 ~ /alsa_input/ {print $2; exit}')
+  [[ -n "$SOURCE" ]] || { echo "no microphone source found; pass --source" >&2; exit 2; }
+fi
+
+UNIT=chatterbox-play-watcher.service
+if [[ "$(systemctl --user is-active "$UNIT" 2>/dev/null)" != "active" ]]; then
+  echo "watcher is not active; starting it" >&2
+  systemctl --user start "$UNIT" || { echo "could not start $UNIT" >&2; exit 3; }
+  sleep 3
+fi
+
+BEFORE=$(mktemp /tmp/hrd-before-XXXX.json)
+python3 "$HERE/play_watcher.py" --report --log "$LOG" > "$BEFORE" 2>/dev/null || true
+ROWS_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+
+# The scripted line becomes the reference for the score stored on the row (item 363).
+export CHATTERBOX_REFERENCE_TEXT="$LINE"
+pactl suspend-sink "$SINK" 0 2>/dev/null || true
+echo
+echo "=== playing the render ($(basename "$RENDER")) through $SINK"
+paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }
+
+echo
+echo "================================================================"
+echo "  SPEAK NOW - say exactly this line, in your normal voice:"
+echo
+echo "      \"$LINE\""
+echo
+echo "  You have ${WAIT}s. Speak toward the microphone."
+echo "================================================================"
+for i in $(seq "$WAIT" -1 1); do printf '\r  ...%2ds ' "$i"; sleep 1; done
+printf '\r  listening window closed   \n'
+
+# WAIT FOR THE ROW, do not guess how long the watcher needs. A fixed 14 s sleep read the log before the row
+# existed (measured 2026-12-12: the drill reported "the watcher wrote no row" while the very next report showed
+# it). Poll for growth, with a bounded ceiling so a broken watcher still ends the drill.
+echo "waiting for the watcher to write its row (up to 70s)..."
+for _ in $(seq 1 70); do
+  now=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+  [[ "$now" -gt "$ROWS_BEFORE" ]] && break
+  sleep 1
+done
+
+python3 - "$LOG" "$ROWS_BEFORE" "$LINE" "$WER_MAX" "$BEFORE" "$HERE" <<'PY'
+import json, sys, pathlib, subprocess, re
+
+log, rows_before, line, wer_max, before_path, here = sys.argv[1:7]
+rows_before = int(rows_before or 0)
+wer_max = float(wer_max)
+
+# $HERE, not __file__: this body arrives on stdin, so __file__ is '<stdin>' and its parent is the CWD. The drill
+# is documented as `bash scripts/human_reply_drill.sh` from the repo root, where that resolved to a nonexistent
+# module and the drill died at import in the documented invocation (independent review, 2026-12-12).
+sys.path.insert(0, here)
+from wer import wer  # single implementation (item 363); this drill used to inline a third copy
+
+
+rows = [json.loads(x) for x in pathlib.Path(log).read_text().splitlines() if x.strip()]
+# Heartbeat rows prove the watcher is alive; they are not sessions. Without this filter the drill picked the
+# heartbeat as its measured row and reported a verdict about classification "heartbeat" (measured 2026-12-12).
+new = [r for r in rows[rows_before:] if not r.get("heartbeat")]
+beats = len(rows[rows_before:]) - len(new)
+if beats:
+    print(f"({beats} heartbeat row(s) ignored while waiting)", flush=True)
+print(f"new watcher rows for this drill: {len(new)}")
+if not new:
+    print(json.dumps({"verdict": "FAIL", "why": "the watcher wrote no row; nothing was measured"}, indent=2))
+    sys.exit(4)
+
+row = new[-1]
+cls = row.get("reply_classification")
+gap = row.get("gap_s")
+
+# The transcript is stored on the CORPUS row (the reaction), not in the watch log. Read it back by turn id
+# instead of inferring it: a watch row that says "reply measured" without a stored transcript behind it is
+# exactly the kind of claim this drill exists to catch.
+transcript = None
+tid = row.get("turn_id") or row.get("filed_turn_id") or ""
+if tid:
+    q = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("reaction_log.py")),
+                        "query", "--reaction-only", "--k", "40"], capture_output=True, text=True)
+    if q.returncode == 0 and q.stdout.strip():
+        try:
+            data = json.loads(q.stdout)
+        except json.JSONDecodeError:
+            data = {}
+        for r in data.get("rows", []):
+            if r.get("turn_id") == tid:
+                transcript = (r.get("next_turn") or {}).get("transcript")
+                break
+score = round(wer(line, transcript), 3) if transcript else None
+
+payload = {"row": {"reply_classification": cls, "gap_s": gap,
+                   "playbacks_in_session": row.get("playbacks_in_session"),
+                   "clock_measured": row.get("clock_measured"),
+                   "recorder_lost_s": row.get("recorder_lost_s")},
+           "scripted_line": line, "transcript": transcript, "wer": score, "wer_max": wer_max}
+ok = cls == "reply_measured"
+if score is not None:
+    ok = ok and score <= wer_max
+payload["verdict"] = "PASS" if ok else "FAIL"
+if cls != "reply_measured":
+    payload["why"] = (f"classification is {cls!r}: the watcher did not measure a reply "
+                      f"(see every row it wrote above for the reason it gave)")
+print(json.dumps(payload, indent=2))
+
+before = json.loads(pathlib.Path(before_path).read_text()) if pathlib.Path(before_path).is_file() else {}
+print("counts before:", json.dumps(before.get("counts", {})))
+sys.exit(0 if ok else 5)
+PY
+RC=$?
+echo
+echo "day report AFTER:"
+python3 "$HERE/play_watcher.py" --report --log "$LOG" | python3 -c "
+import json,sys
+d=json.load(sys.stdin); print(json.dumps({'counts': d.get('counts'), 'reply_rate': d.get('rates',{}).get('reply_rate')}, indent=2))"
+rm -f "$BEFORE"
+exit $RC

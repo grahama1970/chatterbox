@@ -127,7 +127,11 @@ def cmd_apply(argv: list[str]) -> int:
                   file=sys.stderr)
             return 2
         changed += 1
-        print(f"{row['turn_id']}: {label or 'unlabelled'} ({rule_id or 'no rule matched'})")
+        # stderr, not stdout: this progress line used to be printed immediately before the JSON document, so
+        # anything parsing stdout (the corpus receipt) got "turn: redirects (...)" followed by JSON and failed
+        # with "Expecting value: line 1 column 1" (measured 2026-12-12). A tool that prints JSON on stdout prints
+        # ONLY JSON on stdout.
+        print(f"{row['turn_id']}: {label or 'unlabelled'} ({rule_id or 'no rule matched'})", file=sys.stderr)
     print(json.dumps({"rows_with_transcript": len(rows), "labels_written": changed,
                       "unlabelled": unlabelled, "dry_run": args.dry_run}, indent=2))
     return 0

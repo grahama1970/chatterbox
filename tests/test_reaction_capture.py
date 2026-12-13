@@ -7,6 +7,7 @@ The failure these prevent is a fabricated reaction: a detector that counts the r
 from __future__ import annotations
 
 import array
+import json
 import subprocess
 import sys
 import wave
@@ -155,3 +156,103 @@ def test_transcript_gate_refuses_a_level_it_cannot_trust():
 
 def test_gate_threshold_is_the_measured_one():
     assert rc.TRANSCRIPT_MIN_PEAK == 0.07
+
+
+def test_watcher_classifies_the_three_cases_apart():
+    """Item 357: "nobody replied" and "our rig consumed the reply window" must not share a bucket.
+
+    Measured 2026-12-12: a drill gave gap_s null and reply rate 0.00 with the reason "no speech ... after
+    playback end", while a second clip had registered as another playback stream and been merged into the
+    session - so no reply could have been measured there at all.
+    """
+    import sys
+    sys.path.insert(0, str(rc.__file__.rsplit("/", 1)[0]))
+    import play_watcher as pw
+
+    assert pw.classify(True, 1, False) == "reply_measured"
+    assert pw.classify(False, 1, False) == "no_audible_speech"
+    assert pw.classify(False, 2, False) == "unmeasurable_rig_audio_joined"
+    assert pw.classify(False, 1, True) == "unmeasurable_invalid_span"
+    # A measured reply stays measured even if a second stream joined: the reply was actually heard.
+    assert pw.classify(True, 2, False) == "reply_measured"
+
+
+def _synth(path, segments, sr=44100):
+    """segments: list of (seconds, amplitude) -> square-ish tone bursts used as voiced/unvoiced material."""
+    import array, math, wave
+    buf = array.array("h")
+    for secs, amp in segments:
+        n = int(sr * secs)
+        if amp == 0:
+            buf.extend(array.array("h", [0] * n))
+        else:
+            buf.extend(array.array("h", [int(amp * math.sin(2 * math.pi * 220 * i / sr)) for i in range(n)]))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(buf.tobytes())
+    return path
+
+
+def test_render_tail_past_playback_end_is_not_a_reply(tmp_path):
+    """Item 364: two captures gave gaps of 0.286 s and 0.304 s where the reply began ~1.5 s and ~2.8 s later.
+
+    The voiced run at those offsets was the render finishing - the device pipeline carries audio past the clock's
+    playback end. Tail guard now covers the measured overshoot.
+    """
+    cap = _synth(tmp_path / "tail.wav", [(0.6, 0), (1.4, 20000), (0.35, 9000), (1.2, 0)])
+    out = rc.detect(cap, 2.0, 4.0, 0.30, 4.0, None, 0.0)
+    assert out["reaction_present"] is False, out
+    assert "0." in json.dumps(out), "the refusal must quantify what it measured"
+
+
+def test_a_reply_after_the_tail_is_measured_from_playback_end(tmp_path):
+    cap = _synth(tmp_path / "reply.wav", [(0.6, 0), (1.4, 20000), (0.35, 9000), (0.5, 0), (1.0, 18000), (0.4, 0)])
+    out = rc.detect(cap, 2.0, 4.0, 0.30, 4.0, None, 0.0)
+    assert out["reaction_present"] is True, out
+    # tail ends 2.35, then 0.5 s of silence -> the turn begins at 2.85 s
+    assert abs(out["gap_s"] - 0.85) < 0.12, out["gap_s"]
+
+
+def _seg(path, segments, sr=44100):
+    import array, math, wave
+    buf = array.array("h")
+    for secs, amp in segments:
+        n = int(sr * secs)
+        buf.extend(array.array("h", [0] * n) if amp == 0
+                   else array.array("h", [int(amp * math.sin(2 * math.pi * 220 * i / sr)) for i in range(n)]))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(buf.tobytes())
+    return path
+
+
+def test_refusal_codes_are_distinct_and_stable(tmp_path):
+    """Item 365: 'a short run' and 'the render's last buffer' were sharing one sentence, so a reader could not
+    tell which mechanism fired and the day report could not count them apart."""
+    # Item 367's refute branch: "render_tail" was retired as a CODE because a live chain capture measures
+    # residue 0.0019 at the clock's playback end - the render is gone by then, so the ratio test cannot fire
+    # there. The decay measurement stays and is reported, but the refusal is no_voiced_run.
+    cases = {
+        "short_run": [(0.6, 0), (1.4, 20000), (0.35, 9000), (0.5, 0), (0.12, 15000), (1.0, 0)],
+        "no_voiced_run": [(0.6, 0), (1.4, 20000), (0.2, 8000), (3.0, 0)],
+    }
+    codes = {}
+    for expected, segments in cases.items():
+        out = rc.detect(_seg(tmp_path / f"{expected}.wav", segments), 2.0, 4.0, 0.30, 4.0, None, 0.0)
+        assert out["reaction_present"] is False, (expected, out)
+        codes[expected] = out.get("refusal_code")
+    assert codes == {"short_run": "short_run", "no_voiced_run": "no_voiced_run"}, codes
+    assert len(set(codes.values())) == 2, "codes must not collapse into one"
+    # The decay-only case is still refused, and still reports what it measured.
+    decay = rc.detect(_seg(tmp_path / "decay.wav",
+                           [(0.6, 0), (1.4, 20000), (0.35, 9000), (0.3, 0), (1.2, 2500), (1.0, 0)]),
+                      2.0, 4.0, 0.30, 4.0, None, 0.0)
+    assert decay["reaction_present"] is False
+    assert decay.get("refusal_code") == "no_voiced_run"
+
+
+def test_a_real_reply_carries_no_refusal_code(tmp_path):
+    out = rc.detect(_seg(tmp_path / "reply.wav",
+                         [(0.6, 0), (1.4, 20000), (0.35, 9000), (0.5, 0), (1.0, 18000), (0.4, 0)]),
+                    2.0, 4.0, 0.30, 4.0, None, 0.0)
+    assert out["reaction_present"] is True
+    assert out.get("refusal_code") is None
+    assert abs(out["gap_s"] - 0.84) < 0.12

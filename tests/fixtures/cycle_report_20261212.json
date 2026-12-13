@@ -1,0 +1,27 @@
+{
+  "snapshot_of": "cycle_report --json",
+  "taken": "2026-12-12",
+  "runs_with_receipt": 14,
+  "chain_complete": 5,
+  "chain_complete_original": 4,
+  "chain_complete_reconstructed": 1,
+  "refused": 9,
+  "refused_with_code": 5,
+  "pre_coding_era": 4,
+  "runs_without_receipt": 8,
+  "refusal_rate": {
+    "numerator": 5,
+    "denominator": 14,
+    "value": 0.357
+  },
+  "pre_receipt_breakdown": {
+    "stopped_after_stage_3": 5,
+    "stopped_after_stage_2": 2,
+    "undetermined_readback_unusable": 1
+  },
+  "undetermined": [
+    "cycle-20261212T175433"
+  ],
+  "settled": [],
+  "stopped_count": 7
+}

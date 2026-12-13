@@ -33,6 +33,14 @@ DEFAULT_FLOOR_MULT = 4.0
 ABS_FLOOR_RMS = 0.003
 # Silence shorter than this inside a voiced stretch is the render's own decay, not a listener turn.
 TAIL_DIP_MS = 120
+# Item 364. A 120 ms dip is exactly what the render's own decay produces, and accepting it as a turn boundary
+# gave gap 0.304 (truth ~2.8 s) and gap 0.286 (no transcript at all) on 2026-12-12. A listener turn needs a
+# longer silence than the decay's own dips, and the run that follows must recover a meaningful share of the
+# level that was present right after playback stopped - otherwise it is the decay continuing, not somebody
+# speaking.
+REPLY_MIN_SILENCE_MS = 200
+DECAY_RESIDUE_WINDOW_MS = 300
+DECAY_RECOVERY_RATIO = 0.5
 # The listener's turn ends at the first silence longer than this, or at the measurement cap.
 REPLY_GAP_MS = 400
 REPLY_CAP_S = 30.0
@@ -46,8 +54,16 @@ TRANSCRIBE_CAP_S = 25.0
 # captures; peak 0.0177 gave 0.911. Storing a confident-looking sentence from a marginal capture would put
 # plausible words next to a real measurement with nothing downstream able to tell them apart.
 TRANSCRIPT_MIN_PEAK = 0.07
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wer import reference_sha256, wer  # noqa: E402  (the same arithmetic the row will carry, item 363)
 # Acoustic decay after playback: measured loud-to-silent on the real monitor capture over ~0.2 s.
-TAIL_GUARD_MS = 250
+# How long after the clock's playback end the render's own audio can still be voiced. The clock stops when
+# paplay returns, and the device pipeline carries roughly one calibrated buffer past that: measured 2026-12-12 on
+# two captures that produced gaps of 0.286 s and 0.304 s where the reply actually began ~1.5 s and ~2.8 s later -
+# the voiced run found at those offsets was the render finishing, not a person. 250 ms was shorter than that
+# overshoot, so the guard skipped less than the tail lasted.
+TAIL_GUARD_MS = 400
 # Below this peak/floor ratio a capture has no usable signal (silence or a muted microphone).
 MIN_DYNAMIC_RANGE = 4.0
 # A render's presence must be demonstrated, not assumed: near-flat envelopes correlate by accident.
@@ -213,6 +229,7 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
     horizon = first + int(max_gap_s * 1000 / FRAME_MS)
     if first >= count:
         return {"reaction_present": False,
+                "refusal_code": "capture_ends_before_playback",
                 "reason": f"capture ends at {count * FRAME_MS / 1000:.2f}s, before playback end "
                           f"{playback_end_s:.2f}s - nothing was recorded after the render",
                 "capture": str(capture), "playback_end_s": playback_end_s,
@@ -226,7 +243,17 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
     # conversation audio - the render answering itself. So walk forward over the tail first: while
     # frames are voiced, or the gap inside a voiced region is shorter than TAIL_DIP_MS, we are
     # still hearing the render decay. The listener is the first voiced run AFTER that.
+    # Level of the decay residue: what the room was still carrying right after playback stopped. A candidate
+    # reply that does not recover a meaningful share of this is the render fading, not a person.
+    # Residue is measured FROM PLAYBACK END, not after the tail guard. Measuring it after the guard was wrong in
+    # a way that made the whole ratio test inert: by then the tail has faded, so any quiet run "recovered" plenty
+    # (measured 2026-12-12: a synthetic render-tail case reported reaction_present true with code None).
+    residue_from = max(0, int(playback_end_s * 1000 / FRAME_MS))
+    residue_end = min(count, residue_from + int(DECAY_RESIDUE_WINDOW_MS / FRAME_MS))
+    residue = max(levels[residue_from:residue_end], default=0.0)
+
     i = first
+    decay_rejections: list[dict] = []
     while i < limit:
         if levels[i] >= threshold:
             i += 1
@@ -234,10 +261,20 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
         dip_start = i
         while i < limit and levels[i] < threshold:
             i += 1
-        if i >= limit or levels[i] < threshold:
+        if i >= limit:
             break
-        if (i - dip_start) * FRAME_MS < TAIL_DIP_MS and i - first < int(max_gap_s * 1000 / FRAME_MS):
-            continue  # short dip inside the render's own decay, not a listener turn
+        dip_ms = (i - dip_start) * FRAME_MS
+        if dip_ms < max(TAIL_DIP_MS, REPLY_MIN_SILENCE_MS):
+            continue  # too short to be a turn boundary: still inside the render's own decay
+        run_peak = max(levels[i:min(i + int(1000 / FRAME_MS), count)], default=0.0)
+        if residue and run_peak < DECAY_RECOVERY_RATIO * residue:
+            decay_rejections.append({"at_s": round(i * FRAME_MS / 1000, 3),
+                                     "silence_ms": dip_ms,
+                                     "peak": round(run_peak / 32768, 5),
+                                     "residue": round(residue / 32768, 5),
+                                     "why": f"peak is under {DECAY_RECOVERY_RATIO:.1f}x the decay residue; "
+                                            f"this is the render fading, not a turn"})
+            continue  # keep looking for a later, real turn
         break
 
     run_start = None
@@ -246,7 +283,24 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
             run_start = j
             break
     if run_start is None or run_start + min_frames > limit:
+        if decay_rejections:
+            return {"reaction_present": False,
+                    # NOT "render_tail": measured 2026-12-12, the level of the capture 300 ms after the clock's
+                    # playback end is 0.0019 on this rig - the render is already gone by then, so the ratio test
+                    # cannot fire in a chain run. A code that cannot fire implies a check that does not exist, so
+                    # the refusal is reported as no_voiced_run and decay_rejected carries the measurement.
+                    "refusal_code": "no_voiced_run",
+                    "reason": (f"candidate rejected as render decay ({len(decay_rejections)} candidate(s); "
+                               f"first at {decay_rejections[0]['at_s']:.2f}s, peak "
+                               f"{decay_rejections[0]['peak']:.4f} vs residue {decay_rejections[0]['residue']:.4f}) "
+                               f"- no turn followed within {max_gap_s:.2f}s of playback end "
+                               f"{playback_end_s:.2f}s. A reply quieter than the render cannot be timed here."),
+                    "capture": str(capture), "playback_end_s": playback_end_s,
+                    "threshold": round(threshold, 5), "noise_floor": round(floor, 5),
+                    "decay_rejected": decay_rejections,
+                    "gap_uncertainty": "unmeasured: candidates were indistinguishable from render decay"}
         return {"reaction_present": False,
+                "refusal_code": "no_voiced_run",
                 "reason": f"no speech of at least {min_reply_s:.2f}s starting within "
                           f"{max_gap_s:.2f}s after playback end {playback_end_s:.2f}s "
                           f"(nothing voiced after the render's own decay)",
@@ -270,10 +324,13 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
     run_end -= silence // FRAME_MS
     if run_end - run_start < min_frames:
         return {"reaction_present": False,
+                "refusal_code": "short_run",
                 "reason": f"voiced run after playback end was only "
                           f"{(run_end - run_start) * FRAME_MS / 1000:.2f}s, under {min_reply_s:.2f}s",
                 "capture": str(capture), "playback_end_s": playback_end_s}
     out = _reaction(samples, frame, sr, levels, run_start, run_end, playback_end_s, threshold, floor)
+    if decay_rejections:
+        out["decay_rejected"] = decay_rejections
     if transcribe_model and reply_below_gate(out):
         # Below the gate: keep the measurements, refuse the words, and say why on the row.
         peak = out["reply"]["peak"]
@@ -343,6 +400,12 @@ def main(argv: list[str]) -> int:
     d.add_argument("--render", type=Path,
                    help="the WAV that was played; cancels it out of the capture before detection")
     d.add_argument("--turn-id", help="attach the detected reaction to this logged turn")
+    d.add_argument("--reference-text", default=None,
+                   help="what the speaker is known to have said; stores content_wer and the reference hash")
+    d.add_argument("--clock-measured", choices=["true", "false"], default=None,
+                   help="whether the capture clock was measured (item 353) rather than assumed")
+    d.add_argument("--recorder-lost-s", type=float, default=None,
+                   help="seconds the recorder lost against wall time, recorded with the reaction")
     d.add_argument("--channel", default="voice", choices=["voice", "chat", "intercom"])
     d.add_argument("--json", action="store_true", help="accepted for symmetry; output is always JSON")
     ap.add_argument("--json", action="store_true")
@@ -356,6 +419,22 @@ def main(argv: list[str]) -> int:
         return 2
     result = detect(args.capture, args.playback_end_s, args.max_gap_s, args.min_reply_s,
                     args.floor_mult, args.render, args.latency_s, args.transcribe)
+    # Carry the clock facts into the result so the attach step can store them on the row. Without this the
+    # receipt claimed clock_measured=True while the stored reaction had clock_measured=None (measured
+    # 2026-12-12): a receipt is not evidence if the row it describes disagrees with it.
+    # The quality number belongs ON THE ROW. A transcript without its score asks the next reader to trust that
+    # somebody checked once; item 363 exists because that check lived in a one-off script under /tmp.
+    _ref = getattr(args, "reference_text", None)
+    if _ref and (result.get("transcript") or {}).get("text"):
+        result["content_wer"] = round(wer(_ref, result["transcript"]["text"]), 3)
+        result["reference_sha256"] = reference_sha256(_ref)
+    elif _ref:
+        result["content_wer"] = None          # a reference with no transcript scores nothing; never 0.0
+        result["reference_sha256"] = reference_sha256(_ref)
+
+    result["clock_measured"] = (None if getattr(args, "clock_measured", None) is None
+                                else args.clock_measured == "true")
+    result["recorder_lost_s"] = getattr(args, "recorder_lost_s", None)
 
     if args.turn_id:
         if not result["reaction_present"]:
@@ -379,8 +458,15 @@ def main(argv: list[str]) -> int:
                     if (result.get("transcript") or {}).get("text") else []) + [
                     "--transcript-peak", str((result.get("reply") or {}).get("peak")),
                     "--transcript-gate", str(TRANSCRIPT_MIN_PEAK)] + (
+                    ["--clock-measured", "true"] if result.get("clock_measured") else
+                    (["--clock-measured", "false"] if result.get("clock_measured") is False else [])) + (
+                    ["--recorder-lost-s", str(result["recorder_lost_s"])]
+                    if result.get("recorder_lost_s") is not None else []) + (
                     ["--content-note", result["transcript_skipped"]["reason"]]
-                    if result.get("transcript_skipped") else [])
+                    if result.get("transcript_skipped") else []) + (
+                    ["--content-wer", str(result["content_wer"]),
+                     "--reference-sha256", result["reference_sha256"]]
+                    if result.get("content_wer") is not None else [])
         try:
             with contextlib.redirect_stdout(_buf):
                 proc_run = rl.main()
