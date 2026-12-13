@@ -234,6 +234,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         if end_s < MIN_PLAYBACK_S:
             record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                       "capture": str(cap.path), "playbacks_in_session": covered,
+                      "beat_interval_s": HEARTBEAT_S,
                       "playback_end_s": round(end_s, 3), "invalid_playback_span": True,
                       "reply_classification": classify(False, covered, True),
                       **cap.clock_facts(),
@@ -247,6 +248,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         result = rc.detect(cap.path, end_s, 4.0, 0.30, 4.0, None, latency_s)
         record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                   "capture": str(cap.path), "playbacks_in_session": covered,
+                  "beat_interval_s": HEARTBEAT_S,
                   "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
                   **cap.clock_facts(),
                   "reaction_present": result["reaction_present"],
@@ -568,10 +570,30 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             # 1194 s gap as downtime (measured 2026-12-13). The latest beat at or before the gap end carries it.
             era_beat = max((r for r in heartbeats if (_parse(r.get("at")) or b) <= b),
                            key=lambda r: str(r.get("at")), default=None)
+            # Item 387: a session row states its own era, so a reader no longer infers it from the nearest beat. The
+            # heartbeats still outrank a stale row (the refute condition): a row claiming an interval the beats around
+            # it do not corroborate is NAMED, and the beats set the tolerance.
+            era_rows = [r for r in rows if a <= (_parse(r.get("at")) or a) <= b and r.get("beat_interval_s")]
+            row_claim, row_at = None, None
+            for r in era_rows:
+                try:
+                    row_claim, row_at = float(r["beat_interval_s"]), r.get("at")
+                except (TypeError, ValueError):
+                    continue
+            beat_interval = None
             try:
-                interval = float((era_beat or {}).get("heartbeat_s")) or hb_interval or HEARTBEAT_S
-            except Exception:
-                interval = hb_interval or HEARTBEAT_S
+                beat_interval = float((era_beat or {}).get("heartbeat_s")) or None
+            except (TypeError, ValueError):
+                beat_interval = None
+            stale_row_claim = None
+            if row_claim is not None and beat_interval is not None and abs(row_claim - beat_interval) > 1e-9:
+                stale_row_claim = {"row_at": row_at, "row_claims_s": row_claim,
+                                   "beats_say_s": beat_interval,
+                                   "note": "the session row's own interval disagrees with the beats around it; "
+                                           "the beats win"}
+            interval = beat_interval or row_claim or hb_interval or HEARTBEAT_S
+            interval_source = ("session_row_beat" if (beat_interval is None and row_claim is not None)
+                               else "heartbeat_row")
             # Beats that were written LATER cannot testify about a gap that happened before the first one.
             # Measured 2026-12-12: every one of the 22 gaps before the first heartbeat row (17:20 -> 18:45,
             # a pre-heartbeat era) was labelled downtime/missed_beats using beats that did not exist yet -
@@ -611,7 +633,10 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                            "uncovered_s": round(0.0 if label == "quiet" else
                                                (uncovered_s if label in ("downtime", "missed_beats")
                                                 else gap_s), 1),
-                           "heartbeats_inside": len(inside)})
+                           "heartbeats_inside": len(inside),
+                           "interval_s": round(interval, 1),
+                           "interval_source": interval_source,
+                           "stale_row_claim": stale_row_claim})
         downtime_s = sum(d["uncovered_s"] for d in detail if d["label"] == "downtime")
         unknown_s = sum(d["uncovered_s"] for d in detail if d["label"] == "unknown_no_heartbeats")
         # quiet = gaps labelled quiet + the COVERED remainder of mixed gaps: beats did witness that time.

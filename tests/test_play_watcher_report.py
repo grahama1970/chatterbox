@@ -525,3 +525,40 @@ def test_the_beats_outrank_a_markers_claim_about_its_interval(tmp_path, capsys):
     # the measured cadence is what judged the gap: 8 min of beats at 300 s is covered, not downtime at 60 s
     gap = out["window"]["gaps"][0]
     assert gap["label"] == "quiet", gap
+
+
+def test_a_session_row_states_its_own_beat_era(tmp_path, capsys):
+    """Item 387: a reader must not have to infer the era from the nearest beat. A row that carries the field is
+    self-describing, and the gap says the row supplied the interval."""
+    rows = [_row(at="2026-12-12T18:00:00-05:00", beat_interval_s=300.0),
+            _row(at="2026-12-12T18:20:00-05:00", beat_interval_s=300.0)]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    assert gap["interval_s"] == 300.0, gap
+    assert gap["interval_source"] == "session_row_beat", gap
+
+
+def test_older_rows_still_fall_back_to_the_nearest_beat_and_say_so(tmp_path, capsys):
+    rows = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:05:00-05:00"),
+            _beat("2026-12-12T18:10:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:31:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    assert gap["interval_source"] == "heartbeat_row", gap     # the fallback names itself
+    assert gap["interval_s"] == 60.0, gap
+
+
+def test_a_stale_row_claim_never_outranks_the_beats(tmp_path, capsys):
+    """The refute condition: row says 300 s, the beats around it say 60 s. The beats judge the gap and the row is
+    NAMED as stale."""
+    rows = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:05:00-05:00", beat_interval_s=300.0),
+            _beat("2026-12-12T18:10:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:31:00-05:00", beat_interval_s=300.0)]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    assert gap["interval_s"] == 60.0, gap                     # measured cadence wins
+    assert gap["stale_row_claim"], gap                        # and the disagreement is not silent
+    assert gap["stale_row_claim"]["row_claims_s"] == 300.0
+    assert gap["stale_row_claim"]["beats_say_s"] == 60.0

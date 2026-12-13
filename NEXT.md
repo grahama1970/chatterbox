@@ -14462,7 +14462,7 @@ t
        now shows the size the day it stops being so.
    Lane suite: 363 passed.
 
-387. [ ] A SESSION ROW MUST CARRY ITS OWN BEAT ERA
+387. [x] A SESSION ROW MUST CARRY ITS OWN BEAT ERA
    WHY THIS IS NEXT. Item 385 made cadence changes visible as events and item 379 judges each gap by the era it
    happened in, but a SESSION row still carries no era: a reader wanting to know "was this playback captured under a
    60 s or a 300 s watcher" has to reconstruct it by finding the nearest heartbeat before the row and reading its
@@ -14476,6 +14476,18 @@ t
          path on a fixture of older rows.
    REFUTE CONDITION. If a row's own beat_interval_s can disagree with the heartbeats around it, the heartbeats win
    and the row is named as stale - a self-describing row must never outrank the beats it sits among.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-387-receipt.json, verdict captured).
+   (a) Both session-record constructions now carry beat_interval_s (the invalid-span record and the measured one).
+       Live proof from a real capture, run with the unit stopped so the mic was not fought over: a 2 s tone played
+       through the sink, the watcher captured it, and the row it wrote was
+       no_audible_speech | attempt 1 | beat_interval_s 60.0 - the row states its own era.
+   (b) report() reports interval_s and interval_source per gap, preferring the row's field and naming the fallback:
+       - rows carrying the field with no beats -> interval 300.0, interval_source session_row_beat;
+       - older rows without the field -> interval 60.0, interval_source heartbeat_row.
+   (c) Proven on fixtures for both paths, and on the live log for the rows written since.
+   Refute condition held: a row claiming 300 s among beats written at 60 s is NAMED in stale_row_claim
+   {row_claims_s 300.0, beats_say_s 60.0} and the beats set the tolerance (the gap is judged at 60 s). Pinned by
+   test. Lane suite: 366 passed. The unit was restarted afterwards and is active.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
