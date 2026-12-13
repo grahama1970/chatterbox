@@ -75,7 +75,7 @@ What the snapshot means, in words a reader can check against it:
 | Claim | Boundary | Evidence |
 |---|---|---|
 | Room transcription works | only above capture peak ≈ 0.07; at peak 0.0177 the same path scores 0.911 WER | gate in `scripts/reaction_capture.py` |
-| The watcher's timeline is right | 0.028 s against a 7.44 s clip, and its clock is admitted to be unmeasured | `time_basis` and `recorder_lost_s` in `/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl` |
+| The watcher's timeline is admitted to be UNMEASURED | session rows carry `clock_measured: false` and a `time_basis` string saying no marker can be played into a live conversation, plus a `recorder_lost_s` figure. The 0.028 s figure this row used to quote came from a scripted drill run and is NOT in this log, so it is not claimed here; the clocked chain (item 353) is where a measured clock exists. | `clock_measured`, `time_basis` and `recorder_lost_s` in `/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl` |
 | A reply is searched for | only within 4 s of playback end, and only when no other playback stream joined the session | `max_gap_s`; `reply_classification` values in the same log |
 | Playback capture rate | reported as `capture_rate` with its own numerator (`capture_attempts`) and denominator (`playbacks_observed`), plus the excluded `unclassified` rows. The VALUE is deliberately not pinned in this sentence: it moves with every playback, and the version of this line that quoted 20/36 was already stale one drill later (independent review, 2026-12-12). Read it from the command; the pinned figures live in the §1b snapshot, which is checked against a frozen fixture. | `python3 scripts/play_watcher.py --report --log <log>` |
 

@@ -167,6 +167,12 @@ def write_heartbeat(log_path: pathlib.Path, playbacks_observed: int, source: str
     return row
 
 
+def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
+    """Whether a liveness beat is owed. Deliberately takes NO capture state: the beat must be written whether or
+    not a capture is in progress, or a long capture leaves the watcher's own liveness unrecorded (item 375)."""
+    return (now - last_heartbeat) >= interval
+
+
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
           log_path: pathlib.Path) -> int:
     stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -267,9 +273,11 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                             print(f"[watch] playback ended at {playback_end:.2f}s -> listening "
                                   f"{window_s:.0f}s for a reply", flush=True)
 
-            # Heartbeat only while IDLE: between captures, never inside a reply window, so the row cannot land
-            # beside a measurement and be read as part of it.
-            if capture is None and (time.time() - last_heartbeat) >= HEARTBEAT_S:
+            # Beats are written even DURING a capture. Suppressing them made a capture-spanning gap beatless, and
+            # the report then labelled 102 s of the watcher being alive and recording as DOWNTIME (measured live
+            # 2026-12-12, item 375). A beat is a log line, not audio: every rate strips it, the measurement reads
+            # the capture file, and the drill ignores it, so it cannot perturb the session it describes.
+            if heartbeat_due(time.time(), last_heartbeat, HEARTBEAT_S):
                 write_heartbeat(log_path, playbacks_observed, source, window_s)
                 last_heartbeat = time.time()
 

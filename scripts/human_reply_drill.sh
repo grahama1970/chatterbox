@@ -125,7 +125,10 @@ gap = row.get("gap_s")
 transcript = None
 tid = row.get("turn_id") or row.get("filed_turn_id") or ""
 if tid:
-    q = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("reaction_log.py")),
+    # $here, not __file__: this body is stdin, so __file__ is '<stdin>' and the sibling path became
+    # "reaction_log.py" relative to the CWD - from the repo root (the documented invocation) the transcript
+    # readback could not run at all (same defect class as the import above; independent review, 2026-12-12).
+    q = subprocess.run([sys.executable, str(pathlib.Path(here, "reaction_log.py")),
                         "query", "--reaction-only", "--k", "40"], capture_output=True, text=True)
     if q.returncode == 0 and q.stdout.strip():
         try:

@@ -14071,7 +14071,7 @@ t
        unattributed detector firing is not counted as a person, and a row with turn_id + clock IS counted.
    Lane suite: 88 passed.
 
-374. [ ] MAKE THE WATCHER'S SILENCES ATTRIBUTABLE (HEARTBEAT ROWS)
+374. [x] MAKE THE WATCHER'S SILENCES ATTRIBUTABLE (HEARTBEAT ROWS)
    WHY THIS IS NEXT. Item 373's own window note says it plainly: the rows cannot distinguish downtime from a quiet
    room, so a 76-minute span with a 37-minute gap is reported as INTERMITTENT rather than as observation. That is
    the honest answer today, but it is also a gap in the instrument: the unit was up the whole time (restarts 0,
@@ -14088,6 +14088,40 @@ t
    REFUTE CONDITION. If a heartbeat row would be counted as a playback or an attempt by any existing rate (inflating
    a denominator), the row must carry a field the rates exclude by construction and each rate must be shown to
    ignore it - an instrument that changes the numbers it reports on is worse than an unclear window.
+   DONE 2026-12-12, landed 0275e53c on origin/main. Reviewer receipt: deepseek PASS round 6
+   (/tmp/chatterbox-374-receipt6.json, valid; effect_readback "Pytest: 84 passed in 3.11s").
+   (a) The watcher writes one heartbeat row per HEARTBEAT_S (60 s default, CHATTERBOX_HEARTBEAT_S overrides) while
+       idle: {"heartbeat": true, "attempt": null, "playbacks_in_session": 0, "reply_classification": "heartbeat",
+       "heartbeat_s": 60.0}. Live: 11 heartbeat rows in the day log at a measured 60 s cadence.
+   (b) Every rate strips heartbeats BEFORE counting, so the row cannot inflate a denominator; a test asserts counts
+       and rates are byte-identical with and without beats. Gaps are then labelled from beat evidence:
+         quiet            - a beat inside the gap (main branch) or the beat cadence held (heartbeat-only branch)
+         downtime         - no beat across a gap longer than 1.2 x the interval (a beat was MISSED)
+         indistinguishable- short gap with no beat: a stop-and-restart looks identical to a quiet stretch
+         unknown_no_heartbeats - the log predates beats; the span is explicitly unattributable
+       The interval is read from the MOST RECENT beat, so a log that began at 300 s beats cannot hide stops after
+       the watcher moved to 60 s.
+   (c) Proven on the REAL systemd unit, numbers from the report:
+         unit stopped 100 s  -> gap 183 s -> downtime
+         two playbacks either side of a beat-covered idle stretch -> gap 1194 s -> quiet (6 beats inside),
+         gap 93 s -> quiet (1 beat inside)
+         live day log: heartbeat_rows 11, downtime_s 4753, quiet_gap_s 1287, indistinguishable_s 371
+   Refute condition exercised: beats reach no rate (tested), so the instrument did not change its own numbers.
+   Consumer bug found and fixed while proving it: scripts/human_reply_drill.sh treated a heartbeat as its measured
+   session and printed a verdict about classification "heartbeat" (rc 5); it now filters beats and correctly reports
+   rc 4 "the watcher wrote no row; nothing was measured".
+   Review history, because it is the evidence that the green means something: rounds 1-6 found TEN real defects in
+   this work, in my own code - refuse() defined after its callers (both coded sink refusals could never fire), a
+   refusal counter hardwired to zero by a field nobody writes, a drill import that died from the documented cwd, two
+   stale CLAIMS numbers, a "quiet" label asserting liveness nobody observed (an 80 s stop labelled quiet because
+   80 < 2*300), two self-contradictory test fixtures, and two branches labelling identical evidence differently
+   (2x vs 1.2x). The last test is proven to CATCH its regression: re-injecting the 2x rule fails it, restoring it
+   passes.
+   KNOWN LIMITATION, opened as item 375 rather than patched after the review started: beats are suppressed while a
+   capture is in progress, so a capture-spanning gap carries no beat inside it and could be labelled downtime while
+   the watcher was alive and recording. Not observed on this rig; 375 measures it first and closes without a code
+   change if it cannot occur.
+   Lane suite: 98 passed.
 
 375. [ ] A CAPTURE MUST NOT LOOK LIKE DOWNTIME
    WHY THIS IS NEXT. Item 374's heartbeat is written only while idle (`if capture is None and ...`), so a gap that is

@@ -347,3 +347,13 @@ def test_one_rule_for_both_branches(tmp_path, capsys):
             _row(at="2026-12-12T18:01:40-05:00")]
     _, main = report_out(rows, tmp_path, capsys)
     assert main["window"]["gaps"][0]["label"] == "downtime", main["window"]["gaps"]
+
+
+def test_heartbeat_is_owed_even_during_a_capture():
+    """Item 375: suppressing beats during a capture made 102 s of a live, recording watcher read as DOWNTIME.
+    The decision must not depend on capture state - which is why it takes none."""
+    assert pw.heartbeat_due(100.0, 39.9, 60.0) is True
+    assert pw.heartbeat_due(100.0, 40.1, 60.0) is False
+    import inspect
+    params = list(inspect.signature(pw.heartbeat_due).parameters)
+    assert params == ["now", "last_heartbeat", "interval"], params
