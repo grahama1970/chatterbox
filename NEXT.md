@@ -15433,7 +15433,7 @@ t
    nothing, because nothing has yet earned admission.
    Suites: system python3 423 passed; .venv 415 passed, 2 skipped.
 
-413. [ ] A HUMAN RUN CAN BE WASTED BY A PLAYBACK THAT MERGED INTO ITS WINDOW
+413. [x] A HUMAN RUN CAN BE WASTED BY A PLAYBACK THAT MERGED INTO ITS WINDOW
    WHY THIS IS NEXT, with the measurement that raised it. Item 412's real drill run produced
    `unmeasurable_rig_audio_joined` with playbacks_in_session 2 and playback_end 2.999 s: my prompt merged with a playback
    already inside the watcher's capture window (a test playback moments earlier). The drill still asked the person to
@@ -15450,3 +15450,42 @@ t
    REFUTE CONDITION. If waiting can itself eat the human's attention (a person standing by while a 10 s window clears is
    not the same as waiting 70 s), the drill must state the wait length before it starts and refuse if it exceeds a small
    bound - a guard that silently makes the human wait is not an improvement over a wasted run.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-413b-receipt.json, verdict
+   captured). The FIRST review said FAIL with two findings, both real and both fixed - and both fixes REFUSE rather
+   than warn:
+     1. NEW SAFETY DEFECT it caught: after an allowed wait the drill only warned "(the window is still busy; continuing
+        would merge this run)" and played anyway, so a race or a delayed row recreated exactly item 412's merged session.
+        Now the post-wait recheck refuses: "refusing before playing anything: the capture window is STILL busy after the
+        Ns wait", rc 8.
+     2. An unreadable log warned and then PLAYED - the opposite of fail-closed. Now it refuses, rc 3: "the play-watch log
+        could not be read, so I cannot tell whether the capture window is clean".
+   (a) scripts/clean_window.py decides the window: 0 CLEAN, 8 BUSY, 3 UNREADABLE (never "probably fine"). The reference
+       is the newest playback OR eligible session row; heartbeat, mechanism_started, annotation, retraction, drill_invoked
+       and playback_ignored rows can neither make a window busy nor clean it.
+   (b) Every refusal names the evidence - the playback timestamp, the window it sits inside, the wait it would take - and
+       says "Nothing was played and your voice was not wasted" instead of implying the speaker failed.
+   (c) PROVEN on the live artifact: a dirty window refuses with rc 8 and ZERO "playing the render" lines; an unreadable
+       log refuses with rc 3 and zero playback; a window that goes busy DURING the allowed wait also refuses (test injects
+       a row mid-wait). A clean window prints "clean-window check: CLEAN" and then plays - the only path that plays.
+   REFUTE CONDITION HONOURED: the wait is always printed ("waiting Ns for the capture window to clear (stated
+       deliberately: a hidden wait is not a kindness)"), and a wait longer than --max-wait-s (default 20 s) is a refusal,
+       never a hidden delay.
+   Suites: system python3 430 passed; .venv 422 passed, 2 skipped.
+
+414. [ ] THE LANE STILL HAS NO STANDING INSTRUMENT FOR ITS ONE HUMAN STEP
+   WHY THIS IS NEXT, with the evidence. Items 388-413 made one-off runs honest: refusal levels, pre-flight, provenance,
+   retention, rehearsal, retraction, annotation, attribution, transcription, chain receipt, test-traffic marking, and now
+   a clean-window guard. But the one thing that needs a person (a drill run) is still started by hand, from memory of what
+   the flags are, and the lane's own scheduled job only writes a day readout. Today's evidence: the 17:19 scheduled job
+   exists; no scheduled job ever asks for the human run, and item 359 has waited all day.
+   WHAT "DONE" MEANS.
+     (a) One command, named and documented in the lane's own NEXT/README, that a person can run without reading flags:
+         it pre-flights the rig, waits for a clean window (or refuses with one sentence), plays the prompt, tells the
+         person exactly when to speak and for how long, and reports the outcome in plain words (PASS / UNMEASURED /
+         RIG_FAILURE / BUSY) with the receipt path.
+     (b) It carries a turn id by default (so a reply is attributable without extra knowledge) and refuses to start if
+         one cannot be derived.
+     (c) Proven by one run that ends in each of at least two of those outcomes without the operator supplying flags.
+   REFUTE CONDITION. If the outcome vocabulary would let a human see "PASS" without a measured reply, the command must
+   not print PASS: the words the person sees are part of the instrument, and a cheerful word over an unmeasured run is
+   the same defect as a false reply row.

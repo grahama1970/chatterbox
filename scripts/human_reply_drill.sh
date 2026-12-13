@@ -29,6 +29,9 @@ SINK=""; SOURCE=""; WAIT=6; WER_MAX=0.30
 LINE="The kettle is on the counter and the tea is ready"
 TURN_ID=""           # item 408: the turn this run answers; without it a measured reply cannot enter the corpus
 FROM_ROW=""          # item 409: score a row that was already measured, without playing anything
+WINDOW_S=12          # item 413: how long a capture window lasts after a playback (the watcher records 10 s)
+MAX_WAIT_S=20        # item 413: the longest wait this drill will impose on a person before refusing instead
+NO_WINDOW_GUARD=0
 LOG=/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl
 
 while [[ $# -gt 0 ]]; do
@@ -40,6 +43,9 @@ while [[ $# -gt 0 ]]; do
     --line) LINE="${2:?}"; shift 2 ;;
     --turn-id) TURN_ID="${2:?}"; shift 2 ;;
     --from-row) FROM_ROW="${2:?}"; shift 2 ;;
+    --window-s) WINDOW_S="${2:?}"; shift 2 ;;
+    --max-wait-s) MAX_WAIT_S="${2:?}"; shift 2 ;;
+    --no-window-guard) NO_WINDOW_GUARD=1; shift ;;
     --log) LOG="${2:?}"; shift 2 ;;
     --wer-max) WER_MAX="${2:?}"; shift 2 ;;
     --plan) PLAN_ONLY=1; shift ;;
@@ -94,6 +100,8 @@ fi
 
 BEFORE=$(mktemp /tmp/hrd-before-XXXX.json)
 python3 "$HERE/play_watcher.py" --report --log "$LOG" > "$BEFORE" 2>/dev/null || true
+TMP_CW=$(mktemp /tmp/hrd-cw-XXXXXX)
+trap 'rm -f "$TMP_CW"' EXIT
 if [[ -n "$FROM_ROW" ]]; then
   # Score that row and everything after it, and play nothing: the point is to judge a measurement that already
   # happened (and it is the only way the scoring path can be tested without making noise in a test run).
@@ -146,6 +154,44 @@ if [[ "$PREFlight_RC" -eq 7 ]]; then
   # error and it is not a check of the microphone now - so the drill proceeds and says which capture will verify it.
   echo "  (proceeding: the pre-flight evidence is STALE - the microphone will be verified by the capture this run" >&2
   echo "   produces, and a dead input will be reported as RIG_FAILURE rather than as a failed attempt by you)" >&2
+fi
+
+# Item 413: never spend a human run inside a capture window that already has a playback in it. Item 412's real run
+# merged with a playback moments earlier and produced unmeasurable_rig_audio_joined - nobody had spoken yet, and the
+# person was still asked to speak. The guard runs BEFORE anything plays, and always states the wait it will impose.
+if [[ "$NO_WINDOW_GUARD" -eq 0 ]]; then
+  CW_ARGS=(--log "$LOG" --window-s "$WINDOW_S" --max-wait-s "$MAX_WAIT_S")
+  python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" > "$TMP_CW" 2>&1
+  CW_RC=$?
+  sed 's/^/  /' "$TMP_CW" >&2
+  if [[ "$CW_RC" -eq 8 ]]; then
+    if grep -q '"refuse": true' <(python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" --json); then
+      echo >&2
+      echo "refusing before playing anything: a playback is still inside the capture window (see above)." >&2
+      echo "Nothing was played and your voice was not wasted - re-run when the window has cleared." >&2
+      exit 8
+    fi
+    WAIT_S=$(python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" --json | python3 -c "import json,sys;print(max(1,int(json.load(sys.stdin)['wait_s']+0.999)))" 2>/dev/null || echo 0)
+    echo "  waiting ${WAIT_S}s for the capture window to clear (stated deliberately: a hidden wait is not a kindness)" >&2
+    sleep "$WAIT_S"
+    # Review finding (item 413): warning and continuing after the wait recreated the very defect this item exists to
+    # prevent - a delayed row or a race put the run straight back into a merged session. After the wait the window must
+    # be CLEAN or the run refuses; there is no "probably fine".
+    if ! python3 "$HERE/clean_window.py" "${CW_ARGS[@]}" > "$TMP_CW" 2>&1; then
+      sed 's/^/  /' "$TMP_CW" >&2
+      echo >&2
+      echo "refusing before playing anything: the capture window is STILL busy after the ${WAIT_S}s wait (see above)." >&2
+      echo "Nothing was played and your voice was not wasted - re-run in a few seconds." >&2
+      exit 8
+    fi
+    sed 's/^/  /' "$TMP_CW" >&2
+  elif [[ "$CW_RC" -eq 3 ]]; then
+    # Review finding (item 413): an unreadable log means cleanliness CANNOT be claimed, so playing would be a guess.
+    echo >&2
+    echo "refusing before playing anything: the play-watch log could not be read, so I cannot tell whether the capture" >&2
+    echo "window is clean. Nothing was played. Fix the log path (--log) or re-run once it is readable." >&2
+    exit 3
+  fi
 fi
 
 # Item 398: record WHICH clip prompts this run, with text provenance, before anything plays - so a reply measured a
