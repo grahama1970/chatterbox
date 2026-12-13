@@ -14954,7 +14954,7 @@ t
    fixed timestamp in an older pre-flight test also had to become time-relative once item 394's freshness bound landed.
    Lane suite: 392 passed.
 
-401. [ ] THE WATCHER MUST ONLY BELIEVE PLAYBACKS IT INTENDED TO WATCH
+401. [x] THE WATCHER MUST ONLY BELIEVE PLAYBACKS IT INTENDED TO WATCH
    WHY THIS IS NEXT, with the measurement that raised it. Building item 400's rehearsal took three attempts because
    play_watcher counts ANY pactl sink-input event as "a playback": the synthetic reply, published to a different sink,
    was counted as render 2 and the two clips were merged into one session ("playback ended at 7.91s" while the reply was
@@ -14970,3 +14970,36 @@ t
    REFUTE CONDITION. If filtering by sink name would miss the real playbacks on this rig (e.g. the drill's own sink is
    not the one the watcher watches), the filter must fall back to counting everything and SAY it could not tell them
    apart - a watcher that silently stops hearing the drill is far worse than one that hears too much.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-401-receipt.json, verdict captured).
+   (a) A playback is counted only when its sink matches the watched one (explicit --sink, else the Jabra, else the
+       default sink), resolved per sink-input via pactl; the session row records playback_sink.
+   (b) Ignored playbacks are traced as their own playback_ignored rows (attempt null, with both the ignored sink and the
+       watched sink), counted as playbacks_ignored and listed in window.ignored_sinks - so a busy machine is visible
+       instead of inflating playbacks_observed.
+   (c) Proven live: with the watcher watching a null sink, a Jabra clip produced "ignored playback on
+       alsa_output...Jabra... (watching cbx_watched2)" and no session, while the null-sink clip produced "playback 1
+       started"; the report showed playbacks 1 / playbacks_ignored 1 and named the Jabra sink.
+   Refute condition held: when the watched sink cannot be determined the watcher prints "watching playback on ANY sink
+   (could not determine one)" and counts everything, rather than silently filtering.
+   Cleanup of my own mess: repeated text replacements had duplicated keys inside the report's window dicts; the literals
+   were repaired and each key now appears exactly once (playbacks_ignored at the heartbeat-only window, the main window,
+   and counts).
+   Lane suite: 392 passed.
+
+402. [ ] A SYNTHETIC CLIP MUST NOT STAND AS A HUMAN REPLY
+   WHY THIS IS NEXT, with the exact evidence. Testing item 401 played espeak clips to the Jabra while the PRODUCTION
+   watcher was running. It captured them and wrote:
+       2026-12-13T10:09:35-05:00 reply_measured gap 0.793 (capture watch-20261212T230712/capture-21.wav)
+   That row is a render counted as a reply - the failure this lane exists to prevent - and it moved the live count from
+   1 reply_measured to 2. Nothing in the log marks it as test traffic, so every future readout inherits it.
+   WHAT "DONE" MEANS.
+     (a) A retraction mechanism: one appended row (never an in-place edit, per the evidence-revision rule) that names
+         the retracted row's timestamp, the reason, and who retracted it; the report excludes retracted rows from every
+         count and rate and reports how many it excluded.
+     (b) The specific 10:09:35 row is retracted with this item's reference, so the live count returns to its true value
+         and the retraction itself is visible rather than silent.
+     (c) Proven on a /tmp copy first (retracting the row drops reply_measured by one and raises retractions by one,
+         with no other count moving), then on the live log, with before/after numbers quoted.
+   REFUTE CONDITION. If a retraction could be used to delete inconvenient evidence, it must be impossible to retract a
+   row that any open receipt already cited, and the retraction row must carry the retracted row's own measured fields -
+   a retraction that hides what it removed is worse than the false row.

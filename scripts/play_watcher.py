@@ -181,8 +181,56 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
     return (now - last_heartbeat) >= interval
 
 
+def _sink_for_input(input_id: str) -> str | None:
+    """Which sink an input is playing to (item 401). The watcher used to count every sink-input as a render, so any
+    browser tab or notification produced a phantom playback."""
+    try:
+        q = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    current, sink_idx = None, None
+    for line in q.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("Sink Input #"):
+            current = line.split("#", 1)[1].strip()
+            sink_idx = None
+        elif current == input_id and line.startswith("Sink:"):
+            sink_idx = line.split(":", 1)[1].strip()
+            break
+    if sink_idx is None:
+        return None
+    try:
+        r = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0].strip() == sink_idx:
+            return parts[1].strip()
+    return None
+
+
+def _watched_sink(explicit: str | None) -> str | None:
+    """The sink this watcher should believe. Explicit wins; else the Jabra the drill plays to; else the default sink."""
+    if explicit:
+        return explicit
+    try:
+        r = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, timeout=5)
+        for line in r.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and "Jabra" in parts[1]:
+                return parts[1].strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        r = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
-          log_path: pathlib.Path) -> int:
+          log_path: pathlib.Path, sink: str | None = None) -> int:
     stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
     run_dir = OUT_ROOT / f"watch-{stamp}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -196,6 +244,10 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     playback_end: float | None = None
     deadline: float | None = None          # when to stop listening for a reply
     in_session = 0                          # playbacks covered by the current capture
+    watched_sink = _watched_sink(sink)
+    ignored_playbacks = 0
+    unfiltered = 0
+    print(f"[watch] watching playback on {watched_sink or 'ANY sink (could not determine one)'}", flush=True)
     last_heartbeat = time.time()
     # Item 380: state when liveness recording BEGAN, instead of leaving the report to infer it from the first
     # heartbeat row (item 377 had to do exactly that, and a late first beat would mark real observation as
@@ -249,6 +301,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                   "capture": str(cap.path), "playbacks_in_session": covered,
                   "beat_interval_s": HEARTBEAT_S,
+                  "playback_sink": watched_sink,
                   **({"rehearsal": True} if os.environ.get("CHATTERBOX_REHEARSAL") else {}),
                   "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
                   **cap.clock_facts(),
@@ -295,6 +348,27 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                     line = line.strip()
                     if "on sink-input" in line:
                         if "'new'" in line:
+                            # Item 401: believe only a playback on the sink this watcher was told to watch, and say
+                            # which sink each one came from. If we cannot tell, count it and SAY so - a watcher that
+                            # silently stops hearing the drill is worse than one that hears too much.
+                            inp = line.split("#", 1)[1].strip().split()[0] if "#" in line else ""
+                            got = _sink_for_input(inp) if inp else None
+                            if watched_sink is None or got is None:
+                                unfiltered += 1
+                                matches = True
+                            else:
+                                matches = got == watched_sink
+                            if not matches:
+                                ignored_playbacks += 1
+                                print(f"[watch] ignored playback on {got} (watching {watched_sink})", flush=True)
+                                # Item 401b: a busy machine must be VISIBLE, not silently inflating playbacks.
+                                with log_path.open("a") as fh:
+                                    fh.write(json.dumps({"schema": "chatterbox.play_watch.v1", "at": _now(),
+                                                         "attempt": None, "playbacks_in_session": None,
+                                                         "reply_classification": "playback_ignored",
+                                                         "playback_sink": got,
+                                                         "watched_sink": watched_sink}) + "\n")
+                                continue
                             playbacks_observed += 1
                             if capture is None:
                                 attempts += 1
@@ -397,10 +471,11 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # Item 400b: a rehearsal row is synthetic evidence. Excluded from every rate so a synthetic success can never be
     # read as a human reply, and counted separately.
     rehearsals = [r for r in raw_rows if r.get("rehearsal")]
+    ignored_playbacks_rows = [r for r in raw_rows if r.get("reply_classification") == "playback_ignored"]
     # Item 398: a prompt record says which clip prompted a run. It is not a session and moves no rate.
     prompt_records = [r for r in raw_rows if r.get("reply_classification") == "drill_invoked"]
     rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")
-            and r.get("reply_classification") not in ("drill_refused_rig", "drill_invoked")
+            and r.get("reply_classification") not in ("drill_refused_rig", "drill_invoked", "playback_ignored")
             and not r.get("rehearsal")]
     excluded = 0
     if since:
@@ -545,11 +620,10 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "liveness_boundary_source": boundary_source,
                   "mechanism_markers": len(markers),
                   "refused_attempts": len(refusal_traces),
-            "drill_invocations": len(prompt_records),
-            "rehearsal_rows": len(rehearsals),
                   "drill_invocations": len(prompt_records),
-            "rehearsal_rows": len(rehearsals),
                   "rehearsal_rows": len(rehearsals),
+                  "playbacks_ignored": len(ignored_playbacks_rows),
+                  "ignored_sinks": sorted({r.get("playback_sink") for r in ignored_playbacks_rows if r.get("playback_sink")}),
                   "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
@@ -674,11 +748,10 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                   "largest_gap_s": round(biggest, 1),
                   "refused_attempts": len(refusal_traces),
-            "drill_invocations": len(prompt_records),
-            "rehearsal_rows": len(rehearsals),
                   "drill_invocations": len(prompt_records),
-            "rehearsal_rows": len(rehearsals),
                   "rehearsal_rows": len(rehearsals),
+                  "playbacks_ignored": len(ignored_playbacks_rows),
+                  "ignored_sinks": sorted({r.get("playback_sink") for r in ignored_playbacks_rows if r.get("playback_sink")}),
                   "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "continuous": continuous,
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
@@ -727,6 +800,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "refused_attempts": len(refusal_traces),
             "drill_invocations": len(prompt_records),
             "rehearsal_rows": len(rehearsals),
+            "playbacks_ignored": len(ignored_playbacks_rows),
             "playbacks_observed": playbacks,
             "reply_measured": reply_measured,
             "no_audible_speech": no_speech,
@@ -755,6 +829,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--turn-id", help="file a measured reply against this logged turn")
     ap.add_argument("--log", type=pathlib.Path,
                     default=OUT_ROOT / "play-watch.jsonl")
+    ap.add_argument("--sink", help="only count playbacks to this sink (default: the Jabra, else the default sink)")
     ap.add_argument("--once", action="store_true", help="handle a single playback, then exit")
     ap.add_argument("--report", action="store_true", help="print capture/reply rates from the log and exit")
     ap.add_argument("--since", help="ISO timestamp; only count log rows at or after it (excludes test traffic)")
@@ -764,7 +839,7 @@ def main(argv: list[str]) -> int:
     source = pick_microphone(args.source)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     print(f"[watch] microphone {source}; reply window {args.window:.0f}s; log {args.log}", flush=True)
-    return watch(source, args.window, args.once, args.latency_s, args.turn_id, args.log)
+    return watch(source, args.window, args.once, args.latency_s, args.turn_id, args.log, args.sink)
 
 
 if __name__ == "__main__":
