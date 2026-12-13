@@ -197,6 +197,15 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     deadline: float | None = None          # when to stop listening for a reply
     in_session = 0                          # playbacks covered by the current capture
     last_heartbeat = time.time()
+    # Item 380: state when liveness recording BEGAN, instead of leaving the report to infer it from the first
+    # heartbeat row (item 377 had to do exactly that, and a late first beat would mark real observation as
+    # unattributed). The marker is neither a session nor a beat.
+    marker = {"schema": "chatterbox.play_watch.v1", "mechanism_started": True, "at": _now(),
+              "beat_interval_s": HEARTBEAT_S, "version": "play_watcher.v1",
+              "source": source, "reply_window_s": window_s,
+              "attempt": None, "playbacks_in_session": 0, "reply_classification": "mechanism_started"}
+    with log_path.open("a") as fh:
+        fh.write(json.dumps(marker) + "\n")
 
     def finalise(cap: Capture, end_s: float, covered: int) -> None:
         """Measure the capture and log it. A span too short to be a real playback is reported as
@@ -336,7 +345,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # Item 374's refute condition: heartbeat rows are removed BEFORE any rate is built, so they cannot enter a
     # numerator or a denominator. They are kept only to attribute silence to downtime.
     heartbeats = [r for r in raw_rows if r.get("heartbeat")]
-    rows = [r for r in raw_rows if not r.get("heartbeat")]
+    # A mechanism-start marker is evidence of when recording began, not a session and not a beat.
+    markers = [r for r in raw_rows if r.get("mechanism_started")]
+    rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")]
     excluded = 0
     if since:
         # A measurement window must be able to exclude rows written before it; otherwise a test playback
@@ -417,6 +428,18 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             return None
 
     hb_stamps = sorted(t for t in (_parse(r.get("at")) for r in heartbeats) if t is not None)
+    # The boundary liveness recording began at: STATED by a marker when one exists, else inferred from the first
+    # beat - and the report always says which, so a reader can tell evidence from inference.
+    marker_stamps = sorted(t for t in (_parse(r.get("at")) for r in markers) if t is not None)
+    # EARLIEST LIVENESS EVIDENCE wins, not "a marker if any exists": a marker written by tonight's restart says
+    # nothing about a log whose beats go back further, and taking it would move the boundary forward and mark real
+    # recorded time as pre-mechanism (measured 2026-12-13: a marker at 22:27 beside beats from 18:45).
+    liveness_candidates = [(t, "mechanism_start_marker") for t in marker_stamps] + \
+                          [(t, "first_heartbeat_row") for t in hb_stamps]
+    if liveness_candidates:
+        liveness_from, boundary_source = min(liveness_candidates, key=lambda pair: pair[0])
+    else:
+        liveness_from, boundary_source = None, "no_heartbeats_in_log"
     # The interval that matters is the one the RUNNING watcher uses, i.e. the most recent beat - not the first
     # row in a log that may predate an interval change (measured 2026-12-12: a log whose first beat was 300 s kept
     # hiding an 80 s stop after the watcher moved to 60 s beats).
@@ -452,6 +475,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         window = {"known": True, "first": heartbeats[0].get("at"), "last": heartbeats[-1].get("at"),
                   "span_s": round(span, 1), "span_human": _human(span),
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
+                  "liveness_recording_from": liveness_from.isoformat() if liveness_from else None,
+                  "liveness_boundary_source": boundary_source,
+                  "mechanism_markers": len(markers),
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
                   # quiet is the REMAINDER, so it must subtract both failing bands: subtracting only downtime
                   # let a missed-beat gap be counted as quiet observation (independent review, item 377 round 2).
@@ -543,6 +569,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         continuous = downtime_s == 0 and unknown_s == 0
         window = {"known": True, "first": rows[0].get("at"), "last": rows[-1].get("at"),
                   "span_s": round(span, 1), "span_human": _human(span),
+                  "liveness_recording_from": liveness_from.isoformat() if liveness_from else None,
+                  "liveness_boundary_source": boundary_source,
+                  "mechanism_markers": len(markers),
                   "largest_gap_s": round(biggest, 1),
                   "continuous": continuous,
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,

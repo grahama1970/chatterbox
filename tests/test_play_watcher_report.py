@@ -33,7 +33,9 @@ def recount(rows: list[dict]) -> dict:
     # keeps this recount INDEPENDENT rather than conveniently matching the report - the exclusion is part of the
     # stated contract, so the independent version encodes it too.
     beats = sum(1 for r in rows if r.get("heartbeat"))
-    rows = [r for r in rows if not r.get("heartbeat")]
+    # A mechanism-start marker is neither a session nor a beat (item 380): the independent recount excludes it too.
+    markers = sum(1 for r in rows if r.get("mechanism_started"))
+    rows = [r for r in rows if not r.get("heartbeat") and not r.get("mechanism_started")]
     for r in rows:
         if r.get("reply_classification"):
             counts[r["reply_classification"]] += 1
@@ -44,7 +46,8 @@ def recount(rows: list[dict]) -> dict:
         else:
             counts["unclassified"] += 1
     playbacks = sum(int(r.get("playbacks_in_session") or 1) for r in rows)
-    return {"counts": counts, "rows": len(rows), "playbacks": playbacks, "heartbeats": beats}
+    return {"counts": counts, "rows": len(rows), "playbacks": playbacks, "heartbeats": beats,
+            "markers": markers}
 
 
 def write_log(rows: list[dict]) -> pathlib.Path:
@@ -138,6 +141,8 @@ def test_live_log_reconciles_if_present():
     # The live log now carries heartbeat rows; the exclusion must be visible, not a coincidence of there being none.
     assert report["window"]["heartbeat_rows"] == truth["heartbeats"], (
         report["window"]["heartbeat_rows"], truth["heartbeats"])
+    assert report["window"]["mechanism_markers"] == truth["markers"], (
+        report["window"]["mechanism_markers"], truth["markers"])
     rr = report["rates"]["reply_rate"]
     assert rr["numerator"]["count"] == truth["counts"]["reply_measured"]
     measurable = truth["counts"]["reply_measured"] + truth["counts"]["no_audible_speech"]
@@ -440,3 +445,54 @@ def test_a_mixed_gap_reports_only_its_uncovered_seconds(tmp_path, capsys):
     total = (w["downtime_s"] + w["quiet_gap_s"] + w["missed_beats_s"]
              + w["indistinguishable_s"] + w["unattributed_s"])
     assert round(total, 1) == round(w["span_s"], 1), (total, w["span_s"])
+
+
+def _marker(at, interval=60.0):
+    return {"schema": "chatterbox.play_watch.v1", "mechanism_started": True, "at": at,
+            "beat_interval_s": interval, "version": "play_watcher.v1",
+            "attempt": None, "playbacks_in_session": 0, "reply_classification": "mechanism_started"}
+
+
+def test_a_mechanism_marker_states_the_boundary_and_is_not_a_session(tmp_path, capsys):
+    """Item 380: the log should STATE when liveness recording began, not leave the report to infer it from the
+    first beat - and the marker must not enter a count, a rate, or a gap."""
+    rows = [_marker("2026-12-12T18:00:00-05:00"),
+            _row(at="2026-12-12T18:05:00-05:00"),
+            _beat("2026-12-12T18:04:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:06:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    w = out["window"]
+    assert w["liveness_boundary_source"] == "mechanism_start_marker", w
+    assert w["liveness_recording_from"] == "2026-12-12T18:00:00-05:00"
+    assert w["mechanism_markers"] == 1
+    # the marker is not a session: only the two rows are counted
+    assert out["counts"]["rows"] == 2, out["counts"]
+    assert len(w["gaps"]) == 1, w["gaps"]
+
+
+def test_with_no_marker_the_report_says_it_inferred_the_boundary(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"), _beat("2026-12-12T18:01:00-05:00"),
+            _row(at="2026-12-12T18:02:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["window"]["liveness_boundary_source"] == "first_heartbeat_row", out["window"]
+    assert out["window"]["mechanism_markers"] == 0
+
+
+def test_with_neither_marker_nor_beats_the_source_says_so(tmp_path, capsys):
+    rows = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:01:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["window"]["liveness_boundary_source"] == "no_heartbeats_in_log", out["window"]
+
+
+def test_a_late_marker_does_not_move_the_boundary_forward(tmp_path, capsys):
+    """A marker written by tonight's restart says nothing about beats from hours earlier: the earliest liveness
+    evidence wins, or real recorded time would be reclassified as pre-mechanism (measured 2026-12-13)."""
+    rows = [_beat("2026-12-12T18:45:00-05:00", interval=60.0),
+            _row(at="2026-12-12T19:00:00-05:00"),
+            _marker("2026-12-12T22:27:00-05:00"),
+            _row(at="2026-12-12T22:30:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    w = out["window"]
+    assert w["liveness_recording_from"] == "2026-12-12T18:45:00-05:00", w
+    assert w["liveness_boundary_source"] == "first_heartbeat_row", w
+    assert w["mechanism_markers"] == 1, w

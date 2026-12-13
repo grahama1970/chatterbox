@@ -106,7 +106,8 @@ from wer import wer  # single implementation (item 363); this drill used to inli
 rows = [json.loads(x) for x in pathlib.Path(log).read_text().splitlines() if x.strip()]
 # Heartbeat rows prove the watcher is alive; they are not sessions. Without this filter the drill picked the
 # heartbeat as its measured row and reported a verdict about classification "heartbeat" (measured 2026-12-12).
-new = [r for r in rows[rows_before:] if not r.get("heartbeat")]
+# Neither a beat nor a mechanism-start marker is a session (item 380): both must be ignored here.
+new = [r for r in rows[rows_before:] if not r.get("heartbeat") and not r.get("mechanism_started")]
 beats = len(rows[rows_before:]) - len(new)
 if beats:
     print(f"({beats} heartbeat row(s) ignored while waiting)", flush=True)

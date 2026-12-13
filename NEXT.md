@@ -14254,7 +14254,7 @@ t
    The older test that pinned whole-gap seconds was updated to the uncovered semantics and now also asserts the
    band sum equals the span. Lane suite: 344 passed.
 
-380. [ ] RECORD WHEN THE BEAT MECHANISM STARTED, INSTEAD OF INFERRING IT
+380. [x] RECORD WHEN THE BEAT MECHANISM STARTED, INSTEAD OF INFERRING IT
    WHY THIS IS NEXT. Item 377 had to infer the pre-beat boundary from "the first heartbeat row" - a fact no writer
    states. That inference is why the day receipt needs --since with a hand-built timestamp, and it is why a log
    whose first beat happens to be late would silently mark real observation as unattributed.
@@ -14268,6 +14268,39 @@ t
    REFUTE CONDITION. If a marker row would be counted as a session or a beat by any rate or gap (it is neither), it
    must be excluded by construction like heartbeats, and each consumer shown to ignore it - a marker that shifts a
    denominator is worse than the inference it replaces.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-380-receipt.json, verdict captured; two cosmetic
+   findings, neither a fail condition).
+   (a) On start the watcher appends a marker row: {"mechanism_started": true, "at": ..., "beat_interval_s": 60.0,
+       "version": "play_watcher.v1", "attempt": null, "playbacks_in_session": 0,
+       "reply_classification": "mechanism_started"}. Live proof: the row written by the 22:27:46 restart, read back.
+   (b) The report names its evidence: window.liveness_boundary_source is "mechanism_start_start_marker",
+       "first_heartbeat_row" or "no_heartbeats_in_log", plus liveness_recording_from and mechanism_markers.
+       THE BOUNDARY IS THE EARLIEST LIVENESS EVIDENCE, not "a marker if any exists" - my first version took the
+       marker and reported liveness starting at 22:27:46 while beats in the same log go back to 18:45:26, which
+       would have reclassified four hours of recorded time as pre-mechanism. Corrected and pinned by test.
+   (c) The drill ignores markers as well as beats: with a log whose only new row is a marker it returns rc 4,
+       verdict FAIL, "the watcher wrote no row" (verified by running its body from the repo root).
+   Refute condition checked both ways: markers are stripped before any rate or gap in play_watcher.report(), the
+   independent recount in the live-log test excludes them and ASSERTS window.mechanism_markers equals its own
+   count, and the drill filters them. Counts.rows on the live log is unchanged by the new marker (27).
+   Lane suite: 348 passed.
+
+381. [ ] FIND TONIGHT'S RECEIPT WITHOUT LISTING THE DIRECTORY
+   WHY THIS IS NEXT. Item 376 writes one receipt per invocation, which is right - but it means the day job must
+   discover the newest file, and a ledger entry that cites a path has to name a filename nobody can predict. The
+   347 job currently says "quote the receipt path it prints", which is a human reading stdout again, one step
+   removed from the paste problem.
+   WHAT "DONE" MEANS.
+     (a) Each invocation also updates a stable pointer (e.g. outputs/readouts/latest.json) naming the newest receipt
+         and its written_at, written atomically (temp + rename), so a reader or the ledger can cite ONE path that
+         stays true.
+     (b) The pointer never replaces a receipt and never points at a file that does not exist; if the write fails the
+         command says so rather than leaving a stale pointer.
+     (c) Proven by two runs: after the second, latest.json names the second receipt; the first receipt still exists;
+         and deleting the pointed-at file makes a fresh run rewrite the pointer rather than keep a dangling one.
+   REFUTE CONDITION. If a stable pointer lets someone quote a rate without noticing the receipt is unsound, the
+   pointer must carry the soundness verdict and the window class inline, so citing "latest" cannot launder an
+   unsound receipt.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
