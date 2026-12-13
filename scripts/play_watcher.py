@@ -200,8 +200,27 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     # Item 380: state when liveness recording BEGAN, instead of leaving the report to infer it from the first
     # heartbeat row (item 377 had to do exactly that, and a late first beat would mark real observation as
     # unattributed). The marker is neither a session nor a beat.
+    # Item 385: say what this start INHERITED, so a cadence change announces itself instead of being discoverable
+    # only by noticing that a row's heartbeat_s came back different.
+    prev_beat = None
+    try:
+        with log_path.open() as fh:
+            for line in fh:
+                if '"heartbeat"' in line:
+                    try:
+                        cand = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if cand.get("heartbeat"):
+                        prev_beat = cand
+    except OSError:
+        prev_beat = None
+    prev_interval = (prev_beat or {}).get("heartbeat_s")
     marker = {"schema": "chatterbox.play_watch.v1", "mechanism_started": True, "at": _now(),
               "beat_interval_s": HEARTBEAT_S, "version": "play_watcher.v1",
+              "previous_interval_s": prev_interval,
+              "previous_interval_row_at": (prev_beat or {}).get("at"),
+              "interval_changed": (prev_interval is not None and float(prev_interval) != float(HEARTBEAT_S)),
               "source": source, "reply_window_s": window_s,
               "attempt": None, "playbacks_in_session": 0, "reply_classification": "mechanism_started"}
     with log_path.open("a") as fh:
@@ -334,6 +353,29 @@ def _human(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
+def _marker_disputes(markers: list[dict], heartbeats: list[dict]) -> list[dict]:
+    """Item 385 refute condition: if a marker's claimed interval disagrees with the beats written under it, the BEATS
+    win and the disagreement is named - a marker must never override measured cadence."""
+    out = []
+    for m in markers:
+        try:
+            claim = float(m.get("beat_interval_s"))
+        except (TypeError, ValueError):
+            continue
+        after = [r for r in heartbeats if str(r.get("at")) >= str(m.get("at"))]
+        if len(after) < 3:
+            continue                       # too few beats to measure the era it started
+        measured = sorted(float(r["heartbeat_s"]) for r in after[:5] if r.get("heartbeat_s") is not None)
+        if not measured:
+            continue
+        med = measured[len(measured) // 2]
+        if abs(med - claim) > max(1.0, 0.2 * claim):
+            out.append({"marker_at": m.get("at"), "marker_claims_s": claim,
+                        "beats_measured_s": med,
+                        "note": "the beats written after this start disagree with the interval it claims"})
+    return out
+
+
 def report(log_path: pathlib.Path, since: str | None = None) -> int:
     """Rates, not counts. The day's question is: of the playbacks that happened, how many got a capture
     attempt, and of those attempts how many measured a reply. A log with no rows is "not exercised",
@@ -430,6 +472,18 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     hb_stamps = sorted(t for t in (_parse(r.get("at")) for r in heartbeats) if t is not None)
     # The boundary liveness recording began at: STATED by a marker when one exists, else inferred from the first
     # beat - and the report always says which, so a reader can tell evidence from inference.
+    # Item 385: cadence changes as EVENTS, derived from the beat rows themselves (which carry the interval they were
+    # written at). A marker's claim is never the source here: beats win, and a marker that disagrees is named below.
+    interval_changes = []
+    prev_s = None
+    for r in sorted(heartbeats, key=lambda x: str(x.get("at"))):
+        try:
+            cur = float(r.get("heartbeat_s"))
+        except (TypeError, ValueError):
+            continue
+        if prev_s is not None and abs(cur - prev_s) > 1e-9:
+            interval_changes.append({"at": r.get("at"), "from_s": prev_s, "to_s": cur})
+        prev_s = cur
     marker_stamps = sorted(t for t in (_parse(r.get("at")) for r in markers) if t is not None)
     # EARLIEST LIVENESS EVIDENCE wins, not "a marker if any exists": a marker written by tonight's restart says
     # nothing about a log whose beats go back further, and taking it would move the boundary forward and mark real
@@ -478,6 +532,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "liveness_recording_from": liveness_from.isoformat() if liveness_from else None,
                   "liveness_boundary_source": boundary_source,
                   "mechanism_markers": len(markers),
+                  "interval_changes": interval_changes,
+                  "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
                   # quiet is the REMAINDER, so it must subtract both failing bands: subtracting only downtime
                   # let a missed-beat gap be counted as quiet observation (independent review, item 377 round 2).
@@ -572,6 +628,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "liveness_recording_from": liveness_from.isoformat() if liveness_from else None,
                   "liveness_boundary_source": boundary_source,
                   "mechanism_markers": len(markers),
+                  "interval_changes": interval_changes,
+                  "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
                   "largest_gap_s": round(biggest, 1),
                   "continuous": continuous,
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,

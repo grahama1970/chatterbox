@@ -496,3 +496,32 @@ def test_a_late_marker_does_not_move_the_boundary_forward(tmp_path, capsys):
     assert w["liveness_recording_from"] == "2026-12-12T18:45:00-05:00", w
     assert w["liveness_boundary_source"] == "first_heartbeat_row", w
     assert w["mechanism_markers"] == 1, w
+
+
+def test_a_cadence_change_is_an_event_not_a_spot_the_difference(tmp_path, capsys):
+    """Item 385: two eras in one log must be visible without diffing heartbeat rows by hand."""
+    rows = [_beat("2026-12-12T18:00:00-05:00", interval=300.0),
+            _beat("2026-12-12T18:05:00-05:00", interval=300.0),
+            _beat("2026-12-12T18:10:00-05:00", interval=60.0),
+            _beat("2026-12-12T18:11:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:00:30-05:00"), _row(at="2026-12-12T18:11:30-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    changes = out["window"]["interval_changes"]
+    assert changes == [{"at": "2026-12-12T18:10:00-05:00", "from_s": 300.0, "to_s": 60.0}], changes
+
+
+def test_the_beats_outrank_a_markers_claim_about_its_interval(tmp_path, capsys):
+    """The refute condition: a marker must never override measured cadence. A marker claiming 60 s while the beats
+    under it are written at 300 s is NAMED as disputed, and the beats set the tolerance."""
+    rows = [_marker("2026-12-12T18:00:00-05:00", interval=60.0),
+            _beat("2026-12-12T18:00:30-05:00", interval=300.0),
+            _beat("2026-12-12T18:05:30-05:00", interval=300.0),
+            _beat("2026-12-12T18:10:30-05:00", interval=300.0),
+            _row(at="2026-12-12T18:01:00-05:00"), _row(at="2026-12-12T18:09:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    disputes = out["window"]["marker_claims_disputed_by_beats"]
+    assert len(disputes) == 1, disputes
+    assert disputes[0]["marker_claims_s"] == 60.0 and disputes[0]["beats_measured_s"] == 300.0, disputes
+    # the measured cadence is what judged the gap: 8 min of beats at 300 s is covered, not downtime at 60 s
+    gap = out["window"]["gaps"][0]
+    assert gap["label"] == "quiet", gap

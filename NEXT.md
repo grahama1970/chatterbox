@@ -14405,7 +14405,7 @@ t
    Refute condition held: producer() names a pid only inside the branch where it verified the descriptor; every
    other path says UNDETERMINED with a reason. Lane suite: 359 passed.
 
-385. [ ] A RESTART'S MARKER MUST SAY WHAT IT INHERITED
+385. [x] A RESTART'S MARKER MUST SAY WHAT IT INHERITED
    WHY THIS IS NEXT. Item 380's marker records beat_interval_s and version, and item 382 counts restarts from it.
    But a restart today inherits nothing explicitly: the report's per-gap tolerance comes from the beat era of the gap
    (item 379) and the watermark from the last beat, both RECONSTRUCTED from rows. If an operator changes
@@ -14420,6 +14420,38 @@ t
          applied either side of it, and the live log shows the one real era change (300 -> 60 at 18:58:29).
    REFUTE CONDITION. If reporting a change needs the report to trust the marker's claim over the beats themselves,
    the beats win and the disagreement is named - a marker must never override measured cadence.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-385-receipt.json, verdict captured).
+   (a) The startup marker now states what it inherited: previous_interval_s, previous_interval_row_at and
+       interval_changed (read from the last heartbeat row already in the log before the marker is written).
+       Live proof of the unchanged path (22:54:37 restart): beat_interval_s 60.0, previous_interval_s 60.0,
+       previous_interval_row_at 22:53:42, interval_changed false.
+       Live proof of the CHANGED path, without touching the production unit or its log: a /tmp log holding one
+       60 s beat, then the watcher started against a nonexistent source with CHATTERBOX_HEARTBEAT_S=300 -> marker
+       beat_interval_s 300.0, previous_interval_s 60.0, previous_interval_row_at 18:00:00, interval_changed true.
+   (b) report() lists window.interval_changes as events: live log gives exactly one, 300.0 -> 60.0 at 18:58:29 -
+       the real era change, visible without diffing heartbeat rows.
+   (c) Proven on a synthetic two-era log (60 s then 300 s): the change is named at its timestamp and the gap is
+       judged at the era's own cadence.
+   Refute condition held, and this was the reason for _marker_disputes(): interval_changes is derived from the BEAT
+   rows' heartbeat_s, never from a marker, and a marker claiming 60 s over beats written at 300 s is NAMED in
+   marker_claims_disputed_by_beats while the measured cadence sets the tolerance (the spanning gap stays quiet, not
+   downtime). That dispute path is pinned by test. Lane suite: 361 passed.
+
+386. [ ] THE REPORT MUST SURVIVE ITS OWN LOG'S GROWTH
+   WHY THIS IS NEXT. Every reader now re-reads the whole log per invocation: report() parses every line to rebuild
+   gaps, eras, markers and disputes, and day_readout re-reads it again for liveness_evidence(). At 60 s beats and a
+   session row per playback the log grows ~1.4k rows/day, and a day readout already re-reads ~27 rows; the real cost
+   is that every reader is O(file) forever, with no statement of how big the file may get before a readout is
+   unreliable or slow.
+   WHAT "DONE" MEANS.
+     (a) The readout states the log's size and row count in the receipt, so growth is visible before it becomes a
+         surprise.
+     (b) Each reader reads the file ONCE per invocation (a single pass shared by the report and the receipt's scan),
+         or the duplication is declared with a measured cost.
+     (c) Proven on the live log: the receipt carries the size/row count, and a doubled-size copy of the log is read
+         in a measured time that is recorded - not asserted.
+   REFUTE CONDITION. If a single shared pass would change any number (rates, gaps, boundary), the two passes stay
+   and the duplication is kept, with the reason stated - correctness outranks the cost.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE
