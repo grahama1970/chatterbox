@@ -466,3 +466,35 @@ def test_a_refused_day_is_not_an_untried_day(tmp_path):
     rec2 = json.loads((out2 / json.loads((out2 / "latest.json").read_text())["receipt"]).read_text())
     assert rec2["day_status"]["status"] == "not_exercised", rec2["day_status"]
     assert not any("refused by the rig" in p for p in rec2["soundness"]["problems"]), rec2["soundness"]
+
+
+def test_a_rig_failure_and_a_silent_room_land_in_different_buckets(tmp_path):
+    """Item 418: "no reply today" has two very different meanings. A session that could have measured a reply and
+    recorded nothing is evidence about the ROOM; a merged or invalid-span session is evidence about the INSTRUMENT.
+    Reporting them identically let a broken rig read as human silence."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import day_readout
+
+    log = tmp_path / "log.jsonl"
+    rows = [
+        {"at": "2026-12-13T12:09:54-05:00", "reply_classification": "no_audible_speech", "playbacks_in_session": 1},
+        {"at": "2026-12-13T12:10:44-05:00", "reply_classification": "no_audible_speech", "playbacks_in_session": 1},
+        {"at": "2026-12-13T12:14:53-05:00", "reply_classification": "unmeasurable_rig_audio_joined",
+         "playbacks_in_session": 2, "reason": "voiced run after playback end was only 0.00s"},
+        {"at": "2026-12-13T12:16:00-05:00", "reply_classification": "unmeasurable_invalid_span",
+         "reason": "playback span 0.070s under 0.25s"},
+        {"at": "2026-12-13T12:17:00-05:00", "reply_classification": "heartbeat"},
+        {"at": "2026-12-13T12:18:00-05:00", "reply_classification": "drill_invoked"},
+    ]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    m = day_readout.measurability(log)
+    assert m["derived"] is True
+    assert m["could_measure"] == 2, m
+    assert m["could_not_measure"] == 2, m
+    assert m["unknown"] == [], m
+    # reasons are named per CAUSE, and heartbeats/provenance are not sessions
+    assert "the prompt merged with another playback (playbacks_in_session > 1)" in m["could_not_reasons"]
+    assert "the recorded playback span was too short to measure (the recorder started after the stream)" in m["could_not_reasons"]
+    assert "could have measured a reply" in m["statement"]

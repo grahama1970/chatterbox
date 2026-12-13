@@ -15614,7 +15614,7 @@ t
        AGREES (see 415(b)), which is what closed 415's last clause.
    Suites: system python3 439 passed; .venv 431 passed, 2 skipped.
 
-417. [ ] THE INSTRUMENT IS READY AND THE LANE STILL HAS NEVER HEARD A HUMAN REPLY
+417. [HUMAN] THE INSTRUMENT IS READY AND THE LANE STILL HAS NEVER HEARD A HUMAN REPLY
    WHY THIS IS NEXT. Items 388-416 built and proved: refusal levels, pre-flight, provenance, retention, rehearsal,
    retraction, annotation, attribution, transcription, chain receipt, test-traffic marking, a clean-window guard, one
    no-flag entry command, and now a run that makes exactly one sound and lands as a measurable session. Every gate around
@@ -15628,6 +15628,9 @@ t
      (c) The day readout's live-only numbers move: reply_measured and attributed both increment, with the turn named.
    REFUTE CONDITION. If a PASS run produces a reply whose words cannot be read back, the item records that plainly and
    does NOT count it as a measured reply - an unreadable reply is a transcription failure, not a human reply.
+   STATUS MARKER: [HUMAN] - NOT RUN, NOT DONE. It is deliberately not [x]: the lane still has ZERO human replies. The
+   marker exists so the queue advances to work that does not need a person, instead of re-selecting this item every turn
+   and re-running self-tests that can never satisfy it.
    STATE 2026-12-13: everything except the human line is DONE, and the item is BLOCKED ON ONE PERSON, not on code.
    The instrument is ready and proven by real runs, not fixtures:
      - items 415 and 416 are closed with reviewer PASS (/tmp/chatterbox-415d-receipt.json, landed d05ddd0). A run with no
@@ -15643,7 +15646,7 @@ t
        It prints a line to say out loud. Speak it. It ends in RESULT: PASS with the words it heard, or UNMEASURED.
    Until that happens the lane's honest headline number stays ZERO human replies, and this item stays open.
 
-418. [ ] THE DAY READOUT CANNOT TELL A RIG FAILURE FROM A SILENT ROOM
+418. [x] THE DAY READOUT CANNOT TELL A RIG FAILURE FROM A SILENT ROOM
    WHY THIS IS NEXT, and it is work that needs no person. Today's runs produced two very different sessions that the day
    readout reports identically as "no reply": no_audible_speech (the room really was silent - a person's chance to speak)
    and unmeasurable_rig_audio_joined / unmeasurable_invalid_span (a session that could never have measured anything, no
@@ -15658,3 +15661,40 @@ t
          different buckets, and the counts reconcile with the report's totals.
    REFUTE CONDITION. If the split cannot be derived from what the rows actually record, the item records which field is
    missing instead of inferring a bucket - a guessed bucket would be worse than the ambiguity it replaces.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-418-receipt.json, verdict captured).
+   (a) `measurability()` in scripts/day_readout.py splits every session by name into could-have-measured
+       (reply_measured / no_audible_speech / unmeasurable_no_words) and could-not-have-measured
+       (unmeasurable_rig_audio_joined / unmeasurable_invalid_span), with a per-CAUSE reason, and reports any class it does
+       not know in an `unknown` list instead of assigning it a bucket.
+   (b) The receipt carries it as "measurability" and human_summary prints a headline:
+         measurable: 56 session(s) could have measured a reply, 110 could not have measured one whatever anyone said, 0
+         carried a class this split does not know
+       so "no reply today" can no longer silently mean "the instrument was broken today".
+   (c) PROVEN on the live log, including the three rows named in the item:
+         12:09:54 no_audible_speech             -> could_measure      (playbacks 1)
+         12:10:44 no_audible_speech             -> could_measure      (playbacks 1)
+         12:14:53 unmeasurable_rig_audio_joined -> could_not_measure  (playbacks 2)
+       Reasons, normalised by cause rather than per millisecond:
+         49  the prompt merged with another playback (playbacks_in_session > 1)
+         61  the recorded playback span was too short to measure (the recorder started after the stream)
+   WHAT THIS NUMBER REVEALS, and it is the reason the next item exists: 110 of 166 sessions - two thirds of the day - could
+   never have measured a reply whoever spoke. The lane was not failing to hear people; most of the time it had no chance.
+   Suites: system python3 440 passed (twice); .venv 432 passed, 2 skipped; tests/test_day_readout.py 27 passed.
+   NOTE: one suite run failed test_live_log_reconciles_if_present while my own runs were writing the live log; it passes
+   alone and the suite is green twice afterwards. That test reads the real log and races the live writer - recorded here
+   rather than hidden.
+
+419. [ ] THE RECORDER STARTS AFTER THE PROMPT, SO SHORT PROMPTS CAN NEVER BE MEASURED
+   WHY THIS IS NEXT, straight out of item 418's numbers: 61 sessions logged "playback span 0.066-0.119s under 0.25s: the
+   recorder started after the stream did". The prompts are 2.6 s long. A span of 0.07 s means the capture began when the
+   stream was already over, so those sessions could not measure a reply whoever spoke - and they are 37% of the day.
+   WHAT "DONE" MEANS.
+     (a) The cause is shown from a live artifact: one run where `pactl subscribe` and the watcher's own log line are read
+         side by side, naming when the stream actually started versus when the recorder started.
+     (b) A fix that makes the capture cover the prompt: either start recording on the stream's 'new' event before the
+         first samples are lost, or record continuously while a session is open, so the span a row reports matches the
+         prompt it played.
+     (c) One entry run shows a span consistent with the 2.6 s prompt (not 0.07 s) and the row is classified on that
+         basis, so a person speaking into that window can actually be measured.
+   REFUTE CONDITION. If the short span is an artefact of how the span is COMPUTED rather than of when recording began,
+   fix the computation and say so - do not change the recorder to satisfy a broken measurement.

@@ -158,6 +158,86 @@ def run_report(log: pathlib.Path, since: str | None = None) -> tuple[dict, str]:
     return json.loads(q.stdout), command
 
 
+# Item 418: a day can produce two completely different kinds of "no reply", and the readout used to report them
+# identically. A session that COULD have measured a reply and recorded nothing is evidence about the room. A session that
+# could never have measured one - the prompt merged with another playback, or the capture span was invalid - is evidence
+# about the INSTRUMENT. Lumping them together let a broken rig read as human silence, which is the confusion that has
+# kept this lane from knowing whether it has ever measured anything.
+_COULD_MEASURE = {"reply_measured", "no_audible_speech", "unmeasurable_no_words"}
+_COULD_NOT_MEASURE = {"unmeasurable_rig_audio_joined", "unmeasurable_invalid_span"}
+_NOT_A_SESSION = {"heartbeat", "mechanism_started", "annotation", "retraction", "drill_invoked", "drill_refused_rig",
+                  "playback_ignored"}
+
+
+def measurability(log: pathlib.Path, since: str | None = None) -> dict:
+    """Split the day's sessions into 'could have measured a reply' and 'could not have measured one at all'.
+
+    Derived only from fields the rows actually carry; anything that fits neither bucket is reported as unknown rather
+    than guessed into one (the item's refute condition).
+    """
+    rows: list[dict] = []
+    unreadable = 0
+    try:
+        for line in log.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                unreadable += 1
+    except OSError as e:
+        return {"derived": False, "why": f"{type(e).__name__}: {e}"}
+
+    def in_window(r: dict) -> bool:
+        if not since:
+            return True
+        at = str(r.get("at") or "")
+        return at >= since
+
+    could, could_not, unknown = [], [], []
+    reasons: dict[str, int] = {}
+    for r in rows:
+        cls = r.get("reply_classification")
+        if not cls or cls in _NOT_A_SESSION or not in_window(r):
+            continue
+        if cls in _COULD_MEASURE:
+            could.append(r.get("at"))
+        elif cls in _COULD_NOT_MEASURE:
+            could_not.append(r.get("at"))
+            why = str(r.get("reason") or cls)
+            if "playbacks_in_session" in str(why) or (r.get("playbacks_in_session") or 0) > 1:
+                why = "the prompt merged with another playback (playbacks_in_session > 1)"
+            elif str(why).startswith("playback span"):
+                # one key per CAUSE, not per millisecond: a summary with 60 near-identical keys cannot be read
+                why = "the recorded playback span was too short to measure (the recorder started after the stream)"
+            reasons[why[:120]] = reasons.get(why[:120], 0) + 1
+        else:
+            unknown.append({"at": r.get("at"), "class": cls})
+
+    if could_not and not reasons:
+        reasons["unmeasurable session with no reason field"] = len(could_not)
+    return {
+        "derived": True,
+        "derived_from": ["reply_classification", "reason", "playbacks_in_session", "at"],
+        "could_measure": len(could),
+        "could_measure_kinds": {
+            "reply_measured": sum(1 for a in could if any(r.get("at") == a and r.get("reply_classification")
+                                                           == "reply_measured" for r in rows)),
+            "silent_room": sum(1 for a in could if any(r.get("at") == a and r.get("reply_classification")
+                                                      in ("no_audible_speech", "unmeasurable_no_words") for r in rows)),
+        },
+        "could_not_measure": len(could_not),
+        "could_not_reasons": reasons,
+        "could_not_at": could_not[-5:],
+        "unknown": unknown,
+        "unreadable_lines": unreadable,
+        "statement": (
+            "no session at all in this window" if not (could or could_not or unknown) else
+            f"{len(could)} session(s) could have measured a reply, {len(could_not)} could not have measured one "
+            f"whatever anyone said, {len(unknown)} carried a class this split does not know"),
+    }
+
+
 def soundness(report: dict) -> dict:
     """Name every count that cannot be trusted. An empty problems list is the only 'ok'."""
     problems: list[str] = []
@@ -255,6 +335,8 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
     else:
         scope_source = "explicit"
     report, command = run_report(log, since)
+    # Item 418: what KIND of day this was, computed from the rows themselves rather than from the totals.
+    meas = measurability(log, since)
     unit = unit_state()
     prod = producer(log, unit)
     sound = soundness(report)
@@ -302,6 +384,8 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "unit_describes": "live unit state at write time, not the producer of this log",
         "window_class": window_class(span, known=window.get("known") is not False),
         "day_status": status,
+        # Item 418: "no reply" is two different findings, and a human must be able to tell which one they are reading.
+        "measurability": meas,
         "window": window,
         "counts": report.get("counts"),
         "pre_boundary_note": (f"{live['pre_boundary_excluded_s']} s before {live['boundary_at']} "
@@ -391,6 +475,9 @@ def human_summary(receipt: dict) -> str:
         f"{_secs(w.get('unattributed_s'), 'unattributable')}",
         f"  day    : {receipt.get('day_status', {}).get('status')}"
         + (f" - {receipt['day_status']['meaning']}" if receipt.get("day_status", {}).get("meaning") else ""),
+        # Item 418: this line exists so "no reply today" cannot silently mean "the instrument was broken today".
+        (lambda m: f"  measurable: {m['statement']}" if m.get("derived") else
+                   f"  measurable: UNKNOWN - {m.get('why')}")(receipt.get("measurability") or {}),
         f"  counts : rows {c.get('rows')} | playbacks {c.get('playbacks_observed')} | "
         f"refused_by_rig {c.get('refused_attempts')} | "
         f"reply_measured {c.get('reply_measured')} | no_speech {c.get('no_audible_speech')} | "
