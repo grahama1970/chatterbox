@@ -14986,7 +14986,7 @@ t
    and counts).
    Lane suite: 392 passed.
 
-402. [ ] A SYNTHETIC CLIP MUST NOT STAND AS A HUMAN REPLY
+402. [x] A SYNTHETIC CLIP MUST NOT STAND AS A HUMAN REPLY
    WHY THIS IS NEXT, with the exact evidence. Testing item 401 played espeak clips to the Jabra while the PRODUCTION
    watcher was running. It captured them and wrote:
        2026-12-13T10:09:35-05:00 reply_measured gap 0.793 (capture watch-20261212T230712/capture-21.wav)
@@ -15003,3 +15003,38 @@ t
    REFUTE CONDITION. If a retraction could be used to delete inconvenient evidence, it must be impossible to retract a
    row that any open receipt already cited, and the retraction row must carry the retracted row's own measured fields -
    a retraction that hides what it removed is worse than the false row.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-402-receipt.json, verdict captured).
+   (a) scripts/retract_row.py appends a retraction row (reply_classification "retraction") naming retracts_at, reason,
+       retracted_by, cited_by, and retracted_row - the withheld row's own gap_s and capture. It never edits the log; the
+       original bytes stay, which is the difference between correcting a record and losing the ability to audit it.
+       It refuses an unknown row (rc 3), an already-retracted row (rc 4), and a row cited by a published readout
+       (rc 5) unless --force, which then records cited_by.
+   (b) report() collects retractions, withholds the named rows from every count and rate, and reports
+       counts.retractions / retractions_applied plus window.retracted_ats and retraction_reasons, so a correction is
+       VISIBLE rather than silent.
+   (c) Proven on a /tmp copy first, then live. Copy: rows 51 -> 50, reply_measured 2 -> 1, playbacks 91 -> 89,
+       retractions 0 -> 1. Live: the same numbers, and the original reply_measured row is still in the file (two
+       occurrences of that timestamp: the row and its retraction).
+   ACCOUNTING STATED PLAINLY: retracting a session row also removes that session's playbacks, because playbacks are
+   summed from session rows - both came from the same synthetic event, so both go.
+   Also closed while doing it: the independent recount() in tests had to learn the same contract (a retraction is not a
+   session; a retracted row is withheld) or it was measuring a different lane than the report. Lane suite: 393 passed.
+
+403. [ ] THE ONE REMAINING "REPLY" HAS NEVER BEEN EXAMINED
+   WHY THIS IS NEXT, with the exact evidence. After retracting the synthetic row, the live log's entire claim to having
+   measured a human reply is ONE row:
+       2026-12-12T18:17:01-05:00 reply_measured gap 1.587, transcript empty
+   Nobody has ever listened to that capture or established what produced it. It passed through a detector that, minutes
+   ago, called an espeak drone a reply (gap 0.793) until it was retracted. A lane that retracts a false positive owes
+   the same scrutiny to the positive it kept.
+   WHAT "DONE" MEANS.
+     (a) The capture behind that row is identified by path and inspected: duration, peak, what the detector keyed on,
+         and whether any voiced content is present beyond the render's own decay.
+     (b) A written verdict with its evidence - HUMAN_REPLY, RENDER_DECAY, or UNKNOWN - and, for HUMAN_REPLY, the
+         markers that justify keeping it (speech onset after the render, energy above the bar, a transcript or a
+         listening note).
+     (c) If the verdict is not HUMAN_REPLY, the row is retracted with retract_row.py (item 402), and the day receipt is
+         re-read so the lane's headline number matches what was actually proven.
+   REFUTE CONDITION. If the capture no longer exists or cannot be distinguished from the render, the verdict is
+   UNKNOWN and the row must NOT keep counting as a measured reply - an unattributable row is exactly what the lane has
+   been calling a number without evidence.

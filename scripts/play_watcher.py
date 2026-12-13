@@ -472,11 +472,18 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # read as a human reply, and counted separately.
     rehearsals = [r for r in raw_rows if r.get("rehearsal")]
     ignored_playbacks_rows = [r for r in raw_rows if r.get("reply_classification") == "playback_ignored"]
+    # Item 402: a retraction is an APPENDED row that names a row's timestamp and carries that row's own measured
+    # fields. The original bytes stay in the log - deleting evidence is how a lane loses the ability to audit itself -
+    # but a retracted row moves no count and no rate, and the retraction is reported so it cannot be silent.
+    retraction_rows = [r for r in raw_rows if r.get("reply_classification") == "retraction"]
+    retracted_ats = {str(r.get("retracts_at")) for r in retraction_rows if r.get("retracts_at")}
     # Item 398: a prompt record says which clip prompted a run. It is not a session and moves no rate.
     prompt_records = [r for r in raw_rows if r.get("reply_classification") == "drill_invoked"]
     rows = [r for r in raw_rows if not r.get("heartbeat") and not r.get("mechanism_started")
             and r.get("reply_classification") not in ("drill_refused_rig", "drill_invoked", "playback_ignored")
-            and not r.get("rehearsal")]
+            and not r.get("rehearsal")
+            and r.get("reply_classification") != "retraction"
+            and str(r.get("at")) not in retracted_ats]
     excluded = 0
     if since:
         # A measurement window must be able to exclude rows written before it; otherwise a test playback
@@ -624,6 +631,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "rehearsal_rows": len(rehearsals),
                   "playbacks_ignored": len(ignored_playbacks_rows),
                   "ignored_sinks": sorted({r.get("playback_sink") for r in ignored_playbacks_rows if r.get("playback_sink")}),
+                  "retracted_ats": sorted(retracted_ats),
+                  "retraction_reasons": sorted({str(r.get("reason")) for r in retraction_rows if r.get("reason")}),
                   "last_prompt": (prompt_records[-1].get("render_used") if prompt_records else None),
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
@@ -746,6 +755,8 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "mechanism_markers": len(markers),
                   "interval_changes": interval_changes,
                   "marker_claims_disputed_by_beats": _marker_disputes(markers, heartbeats),
+                                    "retracted_ats": sorted(retracted_ats),
+                  "retraction_reasons": sorted({str(r.get("reason")) for r in retraction_rows if r.get("reason")}),
                   "largest_gap_s": round(biggest, 1),
                   "refused_attempts": len(refusal_traces),
                   "drill_invocations": len(prompt_records),
@@ -808,6 +819,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "unmeasurable_invalid_span": invalid_span,
             "unclassified": unclassified,
             "detector_refusals": refused,
+            # Item 402: retracted rows are withheld from every count above, and the number withheld is reported.
+            "retractions": len(retraction_rows),
+            "retractions_applied": len([a for a in retracted_ats if any(str(r.get("at")) == a for r in raw_rows)]),
         },
         "rates": {"capture_rate": capture_rate, "reply_rate": reply_rate},
         # .get, not [""]: a row written without a timestamp (older format, or a hand-made fixture) used to

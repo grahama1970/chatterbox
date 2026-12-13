@@ -801,3 +801,54 @@ def test_a_rehearsal_row_is_synthetic_evidence_and_moves_no_rate(tmp_path):
                             "beat_interval_s": 60.0}])
     assert after[:4] == before[:4], (before, after)     # nothing a human did moved
     assert after[4] == before[4] + 1, (before, after)   # but the rehearsal is visible as itself
+
+
+def test_a_retraction_withholds_a_row_without_deleting_it(tmp_path):
+    """Item 402: a synthetic clip captured as reply_measured must stop counting, but the log must keep the evidence.
+    The retraction is an APPENDED row carrying the withheld row's own measured fields."""
+    import json, subprocess
+    watcher = Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"
+    retract = Path(__file__).resolve().parents[1] / "scripts" / "retract_row.py"
+    log = tmp_path / "log.jsonl"
+    rows = [
+        {"at": "2026-12-12T18:17:01-05:00", "attempt": 1, "playbacks_in_session": 1,
+         "reply_classification": "reply_measured", "gap_s": 1.587, "capture": "real.wav"},
+        {"at": "2026-12-13T10:09:35-05:00", "attempt": 2, "playbacks_in_session": 1,
+         "reply_classification": "reply_measured", "gap_s": 0.793, "capture": "synthetic.wav"},
+    ]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def counts():
+        q = subprocess.run([sys.executable, str(watcher), "--report", "--log", str(log)],
+                           capture_output=True, text=True)
+        assert q.returncode == 0, q.stderr
+        return json.loads(q.stdout)
+
+    before = counts()
+    assert before["counts"]["reply_measured"] == 2
+    assert before["counts"].get("retractions", 0) == 0
+
+    q = subprocess.run([sys.executable, str(retract), "--log", str(log),
+                        "--at", "2026-12-13T10:09:35-05:00", "--reason", "synthetic clip", "--execute"],
+                       capture_output=True, text=True)
+    assert q.returncode == 0, q.stderr
+
+    after = counts()
+    assert after["counts"]["reply_measured"] == before["counts"]["reply_measured"] - 1
+    assert after["counts"]["retractions"] == 1
+    assert after["window"]["retracted_ats"] == ["2026-12-13T10:09:35-05:00"]
+    # the evidence is still on disk, and the retraction says what it withheld
+    kept = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    assert sum(1 for r in kept if r.get("at") == "2026-12-13T10:09:35-05:00"
+               and r.get("reply_classification") == "reply_measured") == 1
+    retr = [r for r in kept if r.get("reply_classification") == "retraction"][-1]
+    assert retr["retracted_row"]["gap_s"] == 0.793
+    assert retr["retracted_row"]["capture"] == "synthetic.wav"
+
+    # a second retraction of the same row is refused, and so is an unknown row
+    again = subprocess.run([sys.executable, str(retract), "--log", str(log),
+                            "--at", "2026-12-13T10:09:35-05:00", "--reason", "x"], capture_output=True, text=True)
+    assert again.returncode == 4, again.stderr
+    missing = subprocess.run([sys.executable, str(retract), "--log", str(log),
+                              "--at", "2020-01-01T00:00:00-05:00", "--reason", "x"], capture_output=True, text=True)
+    assert missing.returncode == 3, missing.stderr

@@ -35,7 +35,12 @@ def recount(rows: list[dict]) -> dict:
     beats = sum(1 for r in rows if r.get("heartbeat"))
     # A mechanism-start marker is neither a session nor a beat (item 380): the independent recount excludes it too.
     markers = sum(1 for r in rows if r.get("mechanism_started"))
-    rows = [r for r in rows if not r.get("heartbeat") and not r.get("mechanism_started")]
+    # Item 402: a retraction is an appended row, not a session, and the row it names is withheld. The evidence stays
+    # in the log; this independent recount encodes the same contract the report does.
+    retracted = {str(r.get("retracts_at")) for r in rows
+                 if r.get("reply_classification") == "retraction" and r.get("retracts_at")}
+    rows = [r for r in rows if not r.get("heartbeat") and not r.get("mechanism_started")
+            and r.get("reply_classification") != "retraction" and str(r.get("at")) not in retracted]
     for r in rows:
         if r.get("reply_classification"):
             counts[r["reply_classification"]] += 1
