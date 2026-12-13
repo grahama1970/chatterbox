@@ -455,6 +455,12 @@ def test_the_drill_reports_a_rig_failure_instead_of_blaming_the_speaker(tmp_path
     assert rc2 == 5 and '"verdict": "FAIL"' in out2, (rc2, out2)
 
 
+def _now_iso() -> str:
+    """A timestamp for fixtures that must not go STALE (item 394's freshness bound)."""
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat()
+
+
 def test_the_drill_preflights_the_mic_before_spending_a_human_run(tmp_path):
     """Item 393: the drill is the only route to the lane's goal, so a dead input must be found BEFORE the operator is
     asked to speak - and the pre-flight must read the unit's own last capture, never open a second stream."""
@@ -470,9 +476,11 @@ def test_the_drill_preflights_the_mic_before_spending_a_human_run(tmp_path):
     dead_wav = tmp_path / "dead.wav"; wav(dead_wav, 16000 * 3, amp=0)
     live_wav = tmp_path / "live.wav"; wav(live_wav, 16000 * 3, amp=6000)
 
-    def log_for(path, label):
+    def log_for(path, label, at=None):
         lg = tmp_path / f"{label}.jsonl"
-        lg.write_text(json.dumps({"at": "2026-12-13T04:50:00-05:00", "attempt": 1,
+        # item 394: a fixed timestamp goes STALE once the fresh bound passes, so the live case must be timestamped now
+        stamp = at or _now_iso()
+        lg.write_text(json.dumps({"at": stamp, "attempt": 1,
                                   "playbacks_in_session": 1, "capture": str(path)}) + "\n")
         return lg
 
@@ -763,3 +771,33 @@ def test_retention_refuses_when_the_log_names_no_clip_at_all(tmp_path):
     assert r2.returncode == 0, r2.stderr
     assert "would delete 1 clip" in r2.stdout, r2.stdout
     assert clip.exists(), "the override is still a dry run without --execute"
+
+
+def test_a_rehearsal_row_is_synthetic_evidence_and_moves_no_rate(tmp_path):
+    """Item 400b: a rehearsal proves the chain works, but a synthetic success must never be readable as a human reply.
+    The row is excluded from every rate and counted on its own."""
+    import json, subprocess
+    watcher = Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"
+    base = [
+        {"at": "2026-12-12T18:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0},
+        {"at": "2026-12-12T18:05:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+         "reply_classification": "no_audible_speech"},
+    ]
+    log = tmp_path / "log.jsonl"
+
+    def counts(rows):
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        q = subprocess.run([sys.executable, str(watcher), "--report", "--log", str(log)],
+                           capture_output=True, text=True)
+        assert q.returncode == 0, q.stderr
+        d = json.loads(q.stdout)
+        c = d["counts"]
+        return (c["rows"], c["playbacks_observed"], c["reply_measured"], c["drill_invocations"],
+                c.get("rehearsal_rows"))
+
+    before = counts(base)
+    after = counts(base + [{"at": "2026-12-13T05:10:00-05:00", "attempt": 1, "playbacks_in_session": 1,
+                            "reply_classification": "reply_measured", "gap_s": 0.837, "rehearsal": True,
+                            "beat_interval_s": 60.0}])
+    assert after[:4] == before[:4], (before, after)     # nothing a human did moved
+    assert after[4] == before[4] + 1, (before, after)   # but the rehearsal is visible as itself

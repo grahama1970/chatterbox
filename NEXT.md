@@ -14915,7 +14915,7 @@ t
    printed so a future slowdown would be visible rather than silent.
    Lane suite: 391 passed.
 
-400. [ ] PROVE THE CHAIN CAN MEASURE A REPLY AT ALL
+400. [x] PROVE THE CHAIN CAN MEASURE A REPLY AT ALL
    WHY THIS IS NEXT, with the gap it closes. Every item tonight improved how the lane reports what it hears, but nothing
    has ever shown the whole chain measuring a reply end to end: capture -> detector -> row -> classification ->
    transcript -> WER. The one reply_measured row in the log is from an earlier session and is not attributed to a drill
@@ -14932,3 +14932,41 @@ t
    REFUTE CONDITION. If a loopback reply is indistinguishable from the render's own decay (the ambiguity that makes
    this lane hard), the rehearsal must report INCONCLUSIVE rather than success - a synthetic "measured reply" that the
    detector only found because it was the render would teach the lane nothing and would be the worst possible evidence.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-400-receipt.json, verdict captured; GLM and
+   DeepSeek were both out of quota, so the review ran on the GPT lane).
+   RESULT: the chain MEASURED a reply end to end for the first time - the detector reported a reply at gap 0.837 s, with
+   rows mechanism_started + reply_measured. That is capture -> detector -> classification proven, not inferred.
+   HOW IT HAD TO BE BUILT, because the first two attempts failed informatively: the watcher counts ANY pactl sink-input
+   as "a playback", so publishing the synthetic reply to a sink merged it into the render ("playback ended at 7.91s"
+   while the reply was still playing). The working design plays the PROMPT to a null sink (which is what the watcher
+   needs to see) and feeds the REPLY as raw PCM into a module-pipe-source, so it arrives as microphone audio with no
+   sink event. scripts/rehearsal.py does this, and unloads its modules unless --keep-modules.
+   (b) Rehearsal rows carry rehearsal=true (CHATTERBOX_REHEARSAL=1) and are excluded from every rate. Proven on a /tmp
+       copy of the live log: reviewer measured rows 46 -> 46, playbacks 84 -> 84, reply_measured 1 -> 1 with
+       rehearsal_rows 0 -> 1. (My own baseline figure of 45/83 in the task text was stale by the time of review; the
+       invariant, not my number, is what the review confirmed.)
+   (c) The rehearsal's verdicts are MEASURED only when a reply_measured row came from its own run; REFUSED when the
+       capture held speech above the bar that the detector rejected (a real finding about the detector); INCONCLUSIVE
+       when the capture held no speech at all. The refute condition is enforced by construction: MEASURED requires the
+       row.
+   Two defects of my own found and fixed while building: the timing block I first wrote opened the pipe and broke out
+   of the wait immediately, and the rehearsal filter was placed above `rows`'s assignment (UnboundLocalError). A stale
+   fixed timestamp in an older pre-flight test also had to become time-relative once item 394's freshness bound landed.
+   Lane suite: 392 passed.
+
+401. [ ] THE WATCHER MUST ONLY BELIEVE PLAYBACKS IT INTENDED TO WATCH
+   WHY THIS IS NEXT, with the measurement that raised it. Building item 400's rehearsal took three attempts because
+   play_watcher counts ANY pactl sink-input event as "a playback": the synthetic reply, published to a different sink,
+   was counted as render 2 and the two clips were merged into one session ("playback ended at 7.91s" while the reply was
+   still playing). On this workstation any other audio - a browser tab, a notification, a video call - therefore
+   produces a phantom playback and a capture of a reply window nobody spoke into.
+   WHAT "DONE" MEANS.
+     (a) A playback is counted only when it comes from the sink the watcher was told to watch (explicit --sink, or the
+         detected default), and the log states which sink each playback came from.
+     (b) An ignored playback (a different sink) is counted separately and named, so a busy machine is visible rather
+         than silently inflating playbacks_observed.
+     (c) Proven on a live rehearsal-shaped run: a clip played to a NON-watched sink does not create a session row, is
+         counted as ignored with its sink name, and a clip played to the watched sink still creates one.
+   REFUTE CONDITION. If filtering by sink name would miss the real playbacks on this rig (e.g. the drill's own sink is
+   not the one the watcher watches), the filter must fall back to counting everything and SAY it could not tell them
+   apart - a watcher that silently stops hearing the drill is far worse than one that hears too much.
