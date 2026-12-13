@@ -14791,7 +14791,7 @@ t
    detector-refusal count, so len() raised TypeError on every report. Renamed to refusal_traces.
    Lane suite: 383 passed.
 
-396. [ ] THE DAY READOUT MUST SHOW A REFUSED DAY AS A REFUSED DAY
+396. [x] THE DAY READOUT MUST SHOW A REFUSED DAY AS A REFUSED DAY
    WHY THIS IS NEXT. Item 395 makes a refusal visible in the log's counts (refused_attempts), but the day receipt's
    human summary and soundness never mention it: a day whose every attempt was refused by the rig currently reads the
    same as a day nobody tried. Tomorrow's ledger is written from that summary, so the distinction has to exist there,
@@ -14805,3 +14805,33 @@ t
    REFUTE CONDITION. If naming refusals in the summary would make an UNSOUND receipt look sound (or vice versa), the
    refusal wording must travel inside the same soundness verdict the receipt already computes - a refusable day is not
    a measured day, and the two statements must not be able to contradict each other.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-396-receipt.json, verdict captured).
+   (a) The receipt carries day_status {status, refused_attempts, refusal_code, capture_peak, dead_input_bound} and the
+       summary prints it as its own line; counts print refused_by_rig beside playbacks.
+   (b) A refusal-only day reads "refused_by_rig - 1 attempt(s) were refused by the rig (input_dead_or_muted; loudest
+       frame 0.0 against the 1e-05 bound) ... fix the input before reading anything into the zero", instead of
+       "not exercised".
+   (c) Proven on two /tmp logs: the refusal log exits 2 with soundness "1 attempt(s) were refused by the rig before any
+       speech was recorded (input_dead_or_muted; loudest frame 0.0 against the 1e-05 bound): this day is NOT a
+       measurement of whether a listener replies" and rates WITHHELD; the beat-only log reads "not_exercised - no
+       playback was observed and no run was refused: nobody tried this day" with no refusal problem.
+   Refute condition held: the refusal statement is appended to the SAME soundness verdict that withholds the rates
+   (build() appends the problem and sets ok False), so the summary cannot say "refused" beside a sound receipt.
+   Lane suite: 384 passed.
+
+397. [ ] THE ONLY HUMAN STEP MUST HAVE NO ARGUMENTS TO GET RIGHT
+   WHY THIS IS NEXT. The lane's remaining dependency is a human run, and the drill still presents flags (--render,
+   --sink, --source, --wait, --line). Every flag is a way for the one run this lane gets to fail for a reason that has
+   nothing to do with the speaker. Tonight's evidence: a 2 s render at the default sink produced a capture whose loudest
+   frame was 0.0223 while the same room's quiet decile was 0.0042 - the pipeline works; the friction is the interface.
+   WHAT "DONE" MEANS.
+     (a) Running the drill with NO arguments either performs the run with sensible defaults (a bundled render, the
+         detected Jabra sink, the detected mic, the reference line) or prints exactly ONE command to copy - never a
+         usage error listing optional flags.
+     (b) What it will do is stated before it does it: which render, which sink, which microphone, how long to speak,
+         and the exact line to say.
+     (c) Proven by running it with no arguments on this workstation: it names those five things from live detection and
+         exits 2 (or 3) with a single actionable next step if something is missing, rather than a flag list.
+   REFUTE CONDITION. If defaulting the render could measure the WRONG clip (e.g. an old file, or a render that does not
+   match the line the speaker is told to say), the default must be refused in favour of an explicit path - a default
+   that silently mismatches the transcript would invalidate the only human measurement this lane can get.

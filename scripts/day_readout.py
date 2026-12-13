@@ -254,6 +254,16 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
     unit = unit_state()
     prod = producer(log, unit)
     sound = soundness(report)
+    trace = newest_refusal_trace(log)
+    status = day_status(report.get("counts") or {}, trace)
+    if status["status"] == "refused_by_rig":
+        # Item 396's refute condition: a refusable day is not a measured day, and that statement lives in the same
+        # verdict as every other one - never alongside a sound receipt.
+        sound["problems"] = list(sound.get("problems") or []) + [
+            f"{status['refused_attempts']} attempt(s) were refused by the rig before any speech was recorded "
+            f"({status.get('refusal_code')}; loudest frame {status.get('capture_peak')} against the "
+            f"{status.get('dead_input_bound')} bound): this day is NOT a measurement of whether a listener replies"]
+        sound["ok"] = False
     window = report.get("window") or {}
     # Compare the two readers AFTER the report exists; disagreements can only add problems.
     if not unit.get("readable"):
@@ -287,6 +297,7 @@ def build(log: pathlib.Path, since: str | None = None) -> tuple[dict, dict]:
         "producer": prod,
         "unit_describes": "live unit state at write time, not the producer of this log",
         "window_class": window_class(span, known=window.get("known") is not False),
+        "day_status": status,
         "window": window,
         "counts": report.get("counts"),
         "pre_boundary_note": (f"{live['pre_boundary_excluded_s']} s before {live['boundary_at']} "
@@ -319,6 +330,44 @@ def _secs(value, label: str) -> str:
     return "n/a" if value is None else f"{label} {value}s"
 
 
+def newest_refusal_trace(log: pathlib.Path) -> dict | None:
+    """The most recent drill_refused_rig row, so the refusal can be described by its own measurements (item 396)."""
+    newest = None
+    try:
+        for line in log.read_text().splitlines():
+            if "drill_refused_rig" in line:
+                try:
+                    newest = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return None
+    return newest
+
+
+def day_status(counts: dict, trace: dict | None = None) -> dict:
+    """Item 396: a day whose attempts were all refused by the rig is NOT a day nobody tried.
+
+    The difference matters because tomorrow's ledger is written from this receipt: "not exercised" invites waiting,
+    "refused by the rig" invites fixing the microphone.
+    """
+    playbacks = int(counts.get("playbacks_observed") or 0)
+    refused = int(counts.get("refused_attempts") or 0)
+    if playbacks > 0:
+        return {"status": "exercised", "refused_attempts": refused}
+    if refused > 0:
+        code = (trace or {}).get("refusal_code") or "unknown_code"
+        peak = (trace or {}).get("capture_peak")
+        bound = (trace or {}).get("dead_input_bound")
+        return {"status": "refused_by_rig", "refused_attempts": refused,
+                "refusal_code": code, "capture_peak": peak, "dead_input_bound": bound,
+                "meaning": (f"{refused} attempt(s) were refused by the rig ({code}; loudest frame {peak} against the "
+                            f"{bound} bound), so this day holds no measurement of the listener - fix the input before "
+                            f"reading anything into the zero")}
+    return {"status": "not_exercised", "refused_attempts": 0,
+            "meaning": "no playback was observed and no run was refused: nobody tried this day"}
+
+
 def human_summary(receipt: dict) -> str:
     w = receipt["window"]
     c = receipt["counts"] or {}
@@ -331,7 +380,10 @@ def human_summary(receipt: dict) -> str:
         f"{_secs(w.get('missed_beats_s'), 'missed_beats')} | "
         f"{_secs(w.get('indistinguishable_s'), 'indistinguishable')} | "
         f"{_secs(w.get('unattributed_s'), 'unattributable')}",
+        f"  day    : {receipt.get('day_status', {}).get('status')}"
+        + (f" - {receipt['day_status']['meaning']}" if receipt.get("day_status", {}).get("meaning") else ""),
         f"  counts : rows {c.get('rows')} | playbacks {c.get('playbacks_observed')} | "
+        f"refused_by_rig {c.get('refused_attempts')} | "
         f"reply_measured {c.get('reply_measured')} | no_speech {c.get('no_audible_speech')} | "
         f"rig_audio {c.get('unmeasurable_rig_audio_joined')} | unclassified {c.get('unclassified')}",
         f"  replies: attributed {h.get('attributed_to_a_known_playback')} | classified {h.get('classified_reply_rows')}"

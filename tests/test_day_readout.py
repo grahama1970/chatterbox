@@ -435,3 +435,34 @@ def test_a_doubled_log_reads_about_twice_the_rows(tmp_path):
     a, b = dr.liveness_evidence(one), dr.liveness_evidence(two)
     assert b["rows_read"] == 2 * a["rows_read"], (a["rows_read"], b["rows_read"])
     assert b["scan_s"] >= 0 and a["scan_s"] >= 0
+
+
+def test_a_refused_day_is_not_an_untried_day(tmp_path):
+    """Item 396: "not exercised" invites waiting; "refused by the rig" invites fixing the microphone. Tomorrow's ledger
+    is written from this summary, so the two must not read alike."""
+    beats = [{"at": "2026-12-12T18:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0},
+             {"at": "2026-12-12T19:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0}]
+    trace = {"at": "2026-12-13T04:58:00-05:00", "attempt": None, "playbacks_in_session": None,
+             "reply_classification": "drill_refused_rig", "refusal_code": "input_dead_or_muted",
+             "capture_peak": 0.0, "dead_input_bound": 1e-05}
+
+    refused_log = tmp_path / "refused.jsonl"
+    refused_log.write_text("\n".join(json.dumps(r) for r in beats + [trace]) + "\n")
+    out = tmp_path / "a"
+    rc = dr.main(["--log", str(refused_log), "--out-dir", str(out)])
+    rec = json.loads((out / json.loads((out / "latest.json").read_text())["receipt"]).read_text())
+    assert rc == 2, rec["soundness"]
+    assert rec["day_status"]["status"] == "refused_by_rig", rec["day_status"]
+    assert rec["day_status"]["refusal_code"] == "input_dead_or_muted"
+    assert rec["counts"]["refused_attempts"] == 1
+    problems = " ".join(rec["soundness"]["problems"])
+    assert "input_dead_or_muted" in problems and "0.0" in problems, problems
+    assert "NOT a measurement of whether a listener replies" in problems, problems
+
+    untried = tmp_path / "untried.jsonl"
+    untried.write_text("\n".join(json.dumps(r) for r in beats) + "\n")
+    out2 = tmp_path / "b"
+    dr.main(["--log", str(untried), "--out-dir", str(out2)])
+    rec2 = json.loads((out2 / json.loads((out2 / "latest.json").read_text())["receipt"]).read_text())
+    assert rec2["day_status"]["status"] == "not_exercised", rec2["day_status"]
+    assert not any("refused by the rig" in p for p in rec2["soundness"]["problems"]), rec2["soundness"]
