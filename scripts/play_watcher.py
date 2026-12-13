@@ -1155,8 +1155,12 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     # twice. Demonstrated on a scratch log before this fix: 3 "attributed" replies where only 1 was real.
     test_traffic_ats = {str(r.get("annotates_at")) for r in annotation_rows
                         if r.get("test_traffic") and r.get("annotates_at")}
+    # Item 428/430: an examined row that was found to be a render or the rig is no more a human reply than one annotated
+    # UNKNOWN. Leaving RENDER_OR_RIG out meant two no-speaker runs the item-430 proof caught (words "You", reply peak
+    # 0.04, nobody in the room) stayed counted as usable replies, so the published number was wrong while the labels said
+    # otherwise.
     unknown_ats = {str(r.get("annotates_at")) for r in annotation_rows
-                   if str(r.get("verdict") or "").upper() == "UNKNOWN" and r.get("annotates_at")}
+                   if str(r.get("verdict") or "").upper() in ("UNKNOWN", "RENDER_OR_RIG") and r.get("annotates_at")}
 
     def _usable(r: dict) -> bool:
         at = str(r.get("at"))
@@ -1169,6 +1173,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                         and bool(_turn_of(r)) and _positioned(r) and str(r.get("at")) in test_traffic_ats)
     excluded_unknown = sum(1 for r in rows if r.get("reply_classification") == "reply_measured"
                            and bool(_turn_of(r)) and _positioned(r) and str(r.get("at")) in unknown_ats)
+    # noted: the audit label covers UNKNOWN and RENDER_OR_RIG together, because both mean "examined and not a person"
     human_replies = {
         # Item 428: this is now the USABLE count (attributed AND not test traffic AND not annotated UNKNOWN), because it
         # is the number published as "usable". The raw attribution figure is kept beside it for audit.

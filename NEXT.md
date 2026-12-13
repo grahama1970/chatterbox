@@ -16096,7 +16096,7 @@ t
        fail.
    Suites: system python3 459 passed; tests/test_hear_check.py 5 passed.
 
-430. [ ] THE LANE HAS NO END-TO-END PROOF: ONE COMMAND THAT RUNS THE ENTRY AND SHOWS THE READOUT MOVE
+430. [x] THE LANE HAS NO END-TO-END PROOF: ONE COMMAND THAT RUNS THE ENTRY AND SHOWS THE READOUT MOVE
    WHY THIS IS NEXT. Items 415-428 each proved one link by hand: the entry plays one sound, the row names its own
    span and recorder startup, the classification is honest, the readout splits opportunities from rig faults, and usable
    replies exclude test traffic. Nobody has ever shown, in ONE run, that a single entry invocation moves the published
@@ -16114,3 +16114,47 @@ t
    REFUTE CONDITION. If an entry run cannot be automated without a person (because a PASS requires speech), the command
    must prove the no-speaker path only and SAY that it does not exercise PASS - it must not claim end-to-end coverage of
    the reply path, which still depends on one human (item 429's speaking leg, then 417).
+   DONE 2026-12-13. Reviews: first openai/gpt-5.6-luna FAIL (three findings), then PASS
+   (/tmp/chatterbox-430-receipt.json, verdict captured).
+   (a) `python3 scripts/lane_proof.py` reads the published figures from the SAME functions the readout uses, runs ONE
+       entry invocation with the stored prompt clip, finds its session row, re-reads the figures, and asserts the delta a
+       no-speaker run must produce. Live pass, exit 0, /tmp/proof_pass3.txt:
+         before : could_measure 60 | could_not 114 | not_a_prompt 38 | unknown 0 | usable 0
+         after  : could_measure 61 | could_not 114 | not_a_prompt 38 | unknown 0 | usable 0
+         session: 2026-12-13T13:15:36-05:00 no_audible_speech span 2.619s ended_by counted_stream_end
+   (b) It fails with the numbers, never a generic error: 10 unit tests cover a merged session, a bound-ended session, a
+       sub-criterion span, two sessions, a changed usable figure, a busy/refused entry, a bare row missing its fields, a
+       failed usable readback, and a row that is not the one this invocation printed.
+   (c) PROVEN CAPABLE OF FAILING, twice over. The deliberate broken variant (--broken-merge plays a second clip inside the
+       reply window) exits 3 and names why:
+         "usable replies changed from 1 to 2 on a no-speaker run"
+         "the new session was classified 'reply_measured', not no_audible_speech"
+       And on a NORMAL run the proof caught a REAL defect nobody had noticed: two no-speaker runs were classified
+       reply_measured (words "You", reply peak 0.04, rms 0.0053, empty room) and counted as usable. That is item 431.
+   A DEFECT THIS ITEM ALSO FOUND AND FIXED: those rows were annotated RENDER_OR_RIG and STILL counted as usable, because
+       item 428 excluded only TEST_TRAFFIC and UNKNOWN. RENDER_OR_RIG now excludes a row from usable too; the live figure
+       went 2 -> 0 and the exclusions are reported in the audit counters.
+   REFUTE CONDITION HONOURED: the passing output ends with "NOTE: this proves the NO-SPEAKER path only. It does not
+       exercise a measured human reply (items 429/417)."
+   Suites: system python3 469 passed; .venv 461 passed, 2 skipped; tests/test_lane_proof.py 10 passed.
+
+431. [ ] THE DETECTOR ACCEPTS A BLEED AS A HUMAN REPLY, AND THE END-TO-END PROOF IS WHAT CAUGHT IT
+   WHY THIS IS NEXT, with the exact rows: while proving item 430 on an empty room, two runs were classified
+   reply_measured and became usable replies:
+       2026-12-13T13:10:32-05:00  reply start 3.34s, duration 1.18s, rms 0.0053, peak 0.0400
+                                  word_check: verdict SPEECH, words "You", speech_band_share 0.275, low_band_share 0.576
+       2026-12-13T13:11:23-05:00  the same shape
+   Nobody was in the room. A 1.18 s segment at peak 0.04 (about -28 dBFS, the level of prompt bleed or a room knock) was
+   accepted because the word check found ONE word. Until this is fixed, any quiet machine noise can be published as a
+   human reply - the exact class of false reply this lane has retracted twice by hand.
+   WHAT "DONE" MEANS.
+     (a) The acceptance rule is measured: what reply peak/rms and what word-check output do the TWO known-good speech
+         clips (scripts/assets/prompt.wav, /tmp/espeak_probe.wav) and the two false rows produce? State the numbers.
+     (b) A level floor (or an equally evidence-backed rule) is added so a bleed-level segment cannot be a measured reply,
+         with the threshold justified by those measurements rather than chosen to make a run pass, and the row records
+         the value that excluded it.
+     (c) Proven both ways: the two false rows above would now be excluded (re-classified on a scratch copy of the log, not
+         by editing the live rows), and a real speech clip at normal level still passes.
+   REFUTE CONDITION. If a quiet human voice can legitimately be that soft (a whisper near the mic), the item must state how
+       a whisper is distinguished from bleed instead of simply raising the floor until the false rows disappear - a floor
+       that excludes real speech is the same defect in the other direction.
