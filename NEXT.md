@@ -16331,3 +16331,12 @@ t
    REFUTE CONDITION. If three human attempts in a row measure nothing while the operator did speak during the window, the
        mic path itself is the defect: capture `python3 scripts/hear_check.py --seconds 6 --label speaking` (verdict
        HEARS_VOICE / RUMBLE_ONLY / DEAF) before any further change.
+   ATTEMPT LOG (the run is the work; each line is one invocation, recorded whether or not it measures a reply).
+     #1  2026-12-13T17:17:16Z  `bash scripts/reply_try.sh`  exit 1  UNMEASURED
+         row 2026-12-13T17:17:30-05:00  no_audible_speech  ended_by counted_stream_end  span 2.621s
+         playbacks_in_session 1  receipt /tmp/reply-try-20261213T221716Z.json
+         proves: reply path NO (no usable reply yet) | no-speaker path yes
+         reading: the prompt played and the session closed on the counted stream exactly as designed; no reply was
+         captured. The tool cannot tell whether a person spoke - only the confirmation can, and there is none for this
+         row, so it stays awaiting rather than usable. This run produced no candidate reply_measured row at all.
+         If the operator DID speak during this window, this counts as attempt 1 of the 3-strike REFUTE escalation.
