@@ -15149,7 +15149,7 @@ t
    genuine quiet reply that ASR misses AND that carries under 60% speech-band energy would still be downgraded.
    Lane suite, both interpreters: system python 405 passed; .venv 397 passed, 2 skipped.
 
-406. [ ] THE WATCHER HAS BEEN RUNNING THE OLD DETECTOR ALL DAY
+406. [x] THE WATCHER HAS BEEN RUNNING THE OLD DETECTOR ALL DAY
    WHY THIS IS NEXT, with the evidence. Items 405 (word check), 402 (retraction) and 401 (sink filter) changed
    play_watcher.py, but the running unit was started at 2026-12-12 23:07:12 and has NRestarts 0: it is executing the
    code from before all of those changes. So the live log is still being written by a detector that would classify an
@@ -15166,3 +15166,43 @@ t
    REFUTE CONDITION. If restarting changes the log's producer identity such that the day receipt declares the unit no
    longer holds the log, the restart is not complete: the receipt must name the same producer, and a receipt that
    demotes itself is the signal that the restart broke the accounting rather than fixing it.
+   DONE 2026-12-13. (a) Restarted at 10:51:36, past the 10:51:21 commit, MainPID running the current file (mtime
+   10:45:13) with the word check present. (b) THEN FOUND THE REAL DEFECT, exactly as this item anticipated: the unit's
+   ExecStart was /usr/bin/python3, which has no faster-whisper. So the word check added in item 405 returned UNAVAILABLE,
+   FAILED OPEN as designed, and a live capture at 10:55:06 was written as reply_measured with gap 2.345 -
+   word_check {verdict UNAVAILABLE, speech_band_share 0.329}. The check existed and the production path could never use
+   it. Fixed by pointing ExecStart at the lane's venv interpreter (backup of the old unit at
+   /tmp/chatterbox-play-watcher.service.bak) and restarting at 10:55:32; the running cmdline is now
+   .venv/bin/python .../play_watcher.py.
+   PROOF ON THE FAILING AUDIO ITSELF: feeding that same capture (watch-20261213T105136/capture-04.wav, reply window
+   20.46 s + 0.32 s) through the service's own decision function now returns unmeasurable_no_words with
+   word_check {verdict NO_SPEECH, speech_band_share 0.329, decided_by word_check+speech_band}. Same audio, same
+   function, opposite verdict.
+   (c) Liveness reconciled after three restarts today: liveness_recording_from 2026-12-12T18:45:26-05:00 from
+   first_heartbeat_row, interval_changes [300 -> 60 s at 18:58:29], marker disputes [], 6 mechanism markers,
+   largest gap 20673 s (the overnight quiet, correctly not counted as downtime). Regenerated receipt
+   readout-20261213T155656131814Z.json: sound OK, day exercised, no self-demotion by the receipt.
+   HOUSEKEEPING: my own rumble test created the 10:55:06 false reply, so it was retracted (item 402 mechanism) with a
+   reason naming the interpreter defect. Reply count after retraction: 1 - and that remaining row is unexamined, which
+   is item 407, not something to leave implied.
+
+407. [ ] THE ROW AT 10:44:56 HAS NEVER BEEN EXAMINED, AND THE CHECK THAT COULD DO IT NOW WORKS
+   WHY THIS IS NEXT, with the exact evidence. After retracting the two known false replies and my own test's false reply,
+   the log still carries ONE unretracted reply_measured row:
+       2026-12-13T10:44:56-05:00 reply_measured gap 1.885
+       capture watch-20261212T230712/capture-41.wav, reply {start 7.5, duration 0.84, rms 0.01329, zcr 0.04776}
+   It was written by the OLD detector (before items 405/406), so it carries no word_check at all. Its zcr 0.0478 is more
+   speech-like than the three rows already retracted, so this one is not obviously false - and it is currently the
+   lane's entire claim to having measured a reply. Item 403 taught that an unexamined positive is the same failure as a
+   false one.
+   WHAT "DONE" MEANS.
+     (a) The capture is examined with the now-working word check (venv interpreter, faster-whisper base.en) and by
+         measurement: speech-band share, periodicity, level against the room, and the transcript if any.
+     (b) A written verdict with its evidence - HUMAN_REPLY, RENDER_OR_RIG, or UNKNOWN - and if HUMAN_REPLY, what
+         specifically in the audio or transcript supports a person (words that are not the render's line, timing that
+         cannot be the render, a turn-taking structure).
+     (c) If it is not a human reply, it is retracted (item 402) and the day receipt regenerated; if it IS, the row is
+         annotated with the word-check evidence so the lane's first measured reply has provenance a reader can audit.
+   REFUTE CONDITION. If the transcript contains the render's own words ("The kettle is on the counter..."), the row is
+   the render and must be retracted - a recogniser repeating the prompt back is the strongest possible evidence that the
+   capture measured the clip, not a listener.
