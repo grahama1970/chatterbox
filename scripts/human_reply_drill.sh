@@ -203,7 +203,12 @@ rows = [json.loads(x) for x in pathlib.Path(log).read_text().splitlines() if x.s
 # Heartbeat rows prove the watcher is alive; they are not sessions. Without this filter the drill picked the
 # heartbeat as its measured row and reported a verdict about classification "heartbeat" (measured 2026-12-12).
 # Neither a beat nor a mechanism-start marker is a session (item 380): both must be ignored here.
-new = [r for r in rows[rows_before:] if not r.get("heartbeat") and not r.get("mechanism_started")]
+# Item 412: this drill's OWN provenance row is not a measurement. Playing a clip writes a drill_invoked row first, and
+# without this filter the drill read that row as "the row" and reported "classification is 'drill_invoked'" - a verdict
+# about the drill itself instead of about the room. Refused pre-flights are not measurements either.
+new = [r for r in rows[rows_before:]
+       if not r.get("heartbeat") and not r.get("mechanism_started")
+       and r.get("reply_classification") not in ("drill_invoked", "drill_refused_rig", "playback_ignored", "annotation")]
 beats = len(rows[rows_before:]) - len(new)
 if beats:
     print(f"({beats} heartbeat row(s) ignored while waiting)", flush=True)

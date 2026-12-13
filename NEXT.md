@@ -15394,7 +15394,7 @@ t
        what played then - they stay in the live numbers, and the ledger says so rather than tidying them away.
    Suites: system python3 423 passed; .venv 415 passed, 2 skipped.
 
-412. [ ] THE CORPUS RULE HAS NEVER BEEN APPLIED TO A REAL, ATTRIBUTED REPLY
+412. [x] THE CORPUS RULE HAS NEVER BEEN APPLIED TO A REAL, ATTRIBUTED REPLY - NOT RUN (no human voice)
    WHY THIS IS NEXT, with the evidence. Items 408-411 built the corpus rule (turn + playback position, unattributed rows
    refused, test traffic separated) and proved it on synthetic rows and scratch logs. The live log now reports
    live_only rows 117 / reply 1 / no_speech 33 / no_words 0 - one real-ish reply row, no turn, refused, and zero
@@ -15410,3 +15410,43 @@ t
    REFUTE CONDITION. If no human voice can be obtained, the item records NOT RUN with the dependency named (a person must
    speak ~20s after the clip), and the lane keeps reporting zero attributed replies - the rule stays unexercised rather
    than demonstrated on a fixture and called done.
+   OUTCOME: NOT RUN. The refute condition fired, so this is recorded as NOT RUN rather than as a pass.
+   WHAT WAS ACTUALLY DONE (it was not skipped): a real drill run at 11:37:37 local,
+       bash scripts/human_reply_drill.sh --turn-id turn-412-live --wait 6
+   played the prompt to the Jabra with a live turn id and waited the full window. No human voice answered.
+   DEPENDENCY NAMED: a person must speak ~20 s after the clip plays (item 359's dependency, unchanged all day). Nothing
+   in this lane can supply that voice, and appending one synthetically is exactly what items 402/407 removed.
+   WHAT THE RUN DID PRODUCE, with the row quoted:
+     - drill_invoked at 16:37:37Z (the prompt's provenance), then
+     - unmeasurable_rig_audio_joined at 11:37:50 (capture walk-.../capture-49.wav, playbacks_in_session 2,
+       playback_end 2.999s): my run merged with a playback already in the watcher's window, so no reply could have been
+       measured in that session even if someone had spoken.
+     - a clean control immediately after (one paplay to the Jabra, nothing else) measured playbacks_in_session 1 and
+       no_audible_speech - i.e. one playback is counted once, and the merge was my own overlapping activity, not a
+       counting bug.
+   DEFECT FOUND BY THIS ITEM AND FIXED (reviewed PASS, /tmp/chatterbox-412-receipt.json): the drill's `new` list excluded
+   only heartbeat and mechanism_started rows, so it read its OWN provenance row as the measurement and reported
+   "classification is 'drill_invoked': the watcher did not measure a reply" - a verdict about the drill, not the room.
+   `new` now also excludes drill_invoked, drill_refused_rig, playback_ignored and annotation. Proven: a log containing
+   only a provenance row now yields "the watcher wrote no row; nothing was measured".
+   LANE STATE, unchanged and honest: attributed 0 | classified 1 | corpus_eligible 0. The corpus rule has still admitted
+   nothing, because nothing has yet earned admission.
+   Suites: system python3 423 passed; .venv 415 passed, 2 skipped.
+
+413. [ ] A HUMAN RUN CAN BE WASTED BY A PLAYBACK THAT MERGED INTO ITS WINDOW
+   WHY THIS IS NEXT, with the measurement that raised it. Item 412's real drill run produced
+   `unmeasurable_rig_audio_joined` with playbacks_in_session 2 and playback_end 2.999 s: my prompt merged with a playback
+   already inside the watcher's capture window (a test playback moments earlier). The drill still asked the person to
+   speak, still printed its prompt, and the session could never have measured a reply - because the merge happened
+   BEFORE anyone opened their mouth. The drill does not check that it has a clean window, so the one expensive thing in
+   this lane (a human being present) is spent on a run that cannot succeed.
+   WHAT "DONE" MEANS.
+     (a) Before playing, the drill verifies the window is clean: no capture open, no playback counted in the last N
+         seconds, and it either waits for the window to clear or refuses with one actionable sentence.
+     (b) The refusal names the evidence (the last playback time, the window it is inside) rather than telling the person
+         their run failed - a wasted run must never read as a failed attempt by the speaker.
+     (c) Proven on the live artifact: starting a drill immediately after a playback produces the clean-window refusal
+         (with the merge that would have happened quoted), while starting it after the window clears proceeds normally.
+   REFUTE CONDITION. If waiting can itself eat the human's attention (a person standing by while a 10 s window clears is
+   not the same as waiting 70 s), the drill must state the wait length before it starts and refuse if it exceeds a small
+   bound - a guard that silently makes the human wait is not an improvement over a wasted run.
