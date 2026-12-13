@@ -15716,7 +15716,7 @@ t
    "not a measured reply").
    Suites: system python3 441 passed; .venv 433 passed, 2 skipped; tests/test_play_watcher_report.py 33 passed.
 
-420. [ ] NOBODY HAS CHECKED WHAT THE SPAN FIX DID TO THE DAY, AND WHAT STILL BLOCKS A MEASUREMENT
+420. [x] NOBODY HAS CHECKED WHAT THE SPAN FIX DID TO THE DAY, AND WHAT STILL BLOCKS A MEASUREMENT
    WHY THIS IS NEXT. Item 419 changed how a session's end is decided, and item 418 gave the readout a way to say whether
    sessions could measure at all. Neither has been applied together to the day: the last split (56 could measure / 110
    could not) was computed BEFORE the fix, and 49 of those 110 were "the prompt merged with another playback". If the
@@ -15731,3 +15731,39 @@ t
          could have measured a reply, so the next human run is not a lottery.
    REFUTE CONDITION. If the split cannot be compared because the window boundary moved (item 382's auto-scope), the item
    states the boundary used and computes both buckets on the SAME rows rather than reporting two incomparable numbers.
+   DONE 2026-12-13 with `measurability()` applied to the same log, split at the instant item 419's watcher restarted
+   (2026-12-13T17:20:28Z). Boundary stated because the comparison depends on it.
+   (a) BEFORE the fix : could_measure 60  (reply_measured 5, silent room 55) | could_not_measure 111
+                          reasons: 49 "the prompt merged with another playback (playbacks_in_session > 1)"
+                                   62 "the recorded playback span was too short to measure"
+       AFTER the fix  : could_measure  4  (reply_measured 0, silent room 4)  | could_not_measure   0
+       So the fix removed BOTH named causes wherever it applied: zero merged and zero invalid-span sessions after it.
+   (b) THE REMAINING BLOCKER, and the threshold is hiding it. Three of the four post-fix sessions report a span of
+       0.269 / 0.280 / 0.261 s for a 2.6 s prompt, while the capture files they name are 10.2 / 10.2 / 10.3 s long. That is
+       the SAME early-close artefact item 419 fixed, now landing just ABOVE MIN_PLAYBACK_S 0.25 - so instead of being
+       named unmeasurable_invalid_span it is silently classified no_audible_speech / unmeasurable_no_words, i.e. reported
+       as "the room was silent". A threshold that decides between "instrument fault" and "human silence" is doing
+       attribution, and at 0.25 s against 2.6 s prompts it is attributing wrongly.
+   (c) WHAT A PERSON SPEAKING TODAY WOULD MEET: of the four post-fix sessions, all four could have measured a reply, but in
+       three of them the capture is understood to have begun ~2.3 s into the prompt (10.2 s capture ending with a 0.27 s
+       span). A reply that began early in the prompt can therefore be mis-timed, and the reply window is computed from
+       that wrong end. The lane can measure now; it cannot yet be trusted about WHEN.
+   METHOD NOTE (recorded because it happened): the first split attempt compared the row's local-time string against a UTC
+       boundary, which put every row in "before". The numbers above come from parsed instants, and the fix instant is
+       named so the split can be re-derived.
+   Suites at the time: system python3 441 passed; .venv 433 passed, 2 skipped.
+
+421. [ ] THE SPAN IS STILL WRONG AND A THRESHOLD IS DECIDING WHO GETS BLAMED
+   WHY THIS IS NEXT. Item 420 measured the residual: post-fix rows claim spans of 0.261-0.280 s for a 2.6 s prompt while
+   their captures are 10.2-10.3 s. Because those values sit just above MIN_PLAYBACK_S (0.25 s), the session is called
+   "no audible speech" - a statement about the room - when the instrument's own numbers say the session ended early.
+   WHAT "DONE" MEANS.
+     (a) The late start is measured, not inferred: instrument the gap between the sink-input 'new' event and the first
+         recorded sample (one printed line with both timestamps), and run one entry prompt to show the actual gap.
+     (b) The gap is reduced or named: either the watcher starts recording before it resolves sinks and app names (so the
+         prompt's first samples are not lost), or the receipt states the measured start latency every time.
+     (c) The blame threshold stops being a constant: a session whose span disagrees with its capture length by more than a
+         stated margin is classified as an instrument fault with that disagreement named, never as human silence.
+   REFUTE CONDITION. If the 0.26-0.28 s values turn out to be an artefact of how `playback_end` is computed from
+   `capture.started` (rather than a real late start), fix the computation and prove the start gap separately - do not
+   widen the threshold, because a wider threshold would hide the fault this item exists to expose.
