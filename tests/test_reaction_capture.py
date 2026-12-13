@@ -371,3 +371,52 @@ def test_the_bar_uses_the_multiplier_actually_passed():
     five = rc._bar_text(0.05, 0.01, 5)
     assert "x 5" in five, five
     assert "x 4" not in five, five
+
+
+def test_digital_silence_is_reported_as_a_rig_problem_not_as_silence(tmp_path):
+    """Item 391: a dead input and a quiet room both used to produce "no speech", sending an operator to chase the
+    listener instead of the microphone."""
+    silent = _wav(tmp_path / "silence.wav", [0] * (SR * 4))
+    out = rc.detect(silent, 2.0, 4.0, 0.30, 4.0, None)
+    assert out["refusal_code"] == "input_dead_or_muted", out
+    assert out["rig_problem"] is True, out
+    assert out["noise_floor"] == 0.0, out
+    assert out["dead_input_bound"] == rc.DEAD_INPUT_FLOOR_RMS
+    assert "not hearing the room" in out["reason"], out["reason"]
+    assert "not evidence that the listener stayed silent" in out["reason"], out["reason"]
+
+
+def test_a_quiet_but_real_room_is_not_called_dead(tmp_path):
+    """The refute condition: a false "dead mic" that sends an operator chasing hardware is worse than a missed hint.
+    The bound was measured on this rig (silence 0.000000, live room about 0.0005), so a real quiet room must stay
+    above it and be judged against the bar instead."""
+    quiet = _wav(tmp_path / "quiet.wav", _speechlike(SR * 4, amp=60))
+    out = rc.detect(quiet, 2.0, 4.0, 0.30, 4.0, None)
+    assert out["refusal_code"] != "input_dead_or_muted", out
+    assert out.get("rig_problem") is None, out
+    assert out["noise_floor"] > rc.DEAD_INPUT_FLOOR_RMS, out
+    assert "threshold" in out["reason"], out["reason"]
+
+
+def test_the_live_room_capture_is_judged_as_quiet_not_dead():
+    cap = Path("/mnt/storage12tb/skills/chatterbox-speak/outputs/watch-20261212T230638/capture-01.wav")
+    if not cap.exists():
+        import pytest
+        pytest.skip("the 2026-12-12 23:06 capture is not on this host")
+    out = rc.detect(cap, 2.01, 4.0, 0.30, 4.0, None, 0.0)
+    assert out["refusal_code"] != "input_dead_or_muted", out
+    assert out.get("rig_problem") is None, out
+
+
+def test_a_dead_capture_with_a_render_is_still_reported_as_dead(tmp_path):
+    """Independent review F1 (item 391): the render-alignment guards SystemExit on a flat capture, so the dead-input
+    verdict was unreachable exactly when the watcher supplies a render. This is the ordering regression that made
+    the branch useless in production."""
+    render = _wav(tmp_path / "render.wav", _speechlike(SR * 2, amp=6000))
+    silence = _wav(tmp_path / "silence.wav", [0] * (SR * 4))
+    out = rc.detect(silence, 2.0, 4.0, 0.30, 4.0, render)          # render supplied: used to SystemExit
+    assert out["refusal_code"] == "input_dead_or_muted", out
+    assert out["rig_problem"] is True, out
+    # and with no playback_end_s it must still be the dead verdict, not a render-not-found exit
+    out2 = rc.detect(silence, None, 4.0, 0.30, 4.0, render)
+    assert out2["refusal_code"] == "input_dead_or_muted", out2

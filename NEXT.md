@@ -14629,7 +14629,7 @@ t
    every call raised TypeError until renamed - caught by running the real capture rather than trusting the edit.
    Lane suite: 375 passed.
 
-391. [ ] A QUIET ROOM MUST NOT LOOK LIKE A DEAD ROOM
+391. [x] A QUIET ROOM MUST NOT LOOK LIKE A DEAD ROOM
    WHY THIS IS NEXT. Item 390 made the refusal confess that on this rig the ABSOLUTE FLOOR decides the bar, with the
    room sitting 0.00105 under it. That means every capture from this room is judged against 0.003 regardless of how
    quiet it actually is, and a genuinely quiet room can only ever produce "no speech" - the same verdict a dead
@@ -14645,3 +14645,24 @@ t
    REFUTE CONDITION. If a very quiet but real room can trip the "dead input" verdict, the bound must be set from a
    measured silent capture on THIS rig and stated in the message, not guessed - a false "dead mic" that sends an
    operator chasing hardware is worse than a missed quiet-room hint.
+   DONE 2026-12-13. Reviewer: deepseek PASS on the SECOND review (/tmp/chatterbox-391-receipt.json, verdict
+   captured); the first review FAILED and the finding was real.
+   (a) A capture whose loudest frame is under DEAD_INPUT_FLOOR_RMS (1e-5) now returns refusal_code
+       input_dead_or_muted with rig_problem true and a reason that says the microphone is not hearing the room and
+       that this is NOT evidence the listener stayed silent.
+       Measured for the bound on this rig, not guessed: a digital-silence capture measures 0.000000, the live room
+       capture 0.00049, a deliberately quiet room (amp 60) 0.00082.
+   (b) The bound is stated in the message beside the measurement that produced it, so an operator can see whether the
+       room is quiet or the input is dead.
+   (c) Proven in three states: digital silence -> input_dead_or_muted (peak 0.000000); real room -> no_voiced_run
+       (floor 0.00049, judged against the bar); quiet room -> no_voiced_run (floor 0.00082), i.e. a real room is not
+       falsely condemned. Refute condition held.
+   TWO DEFECTS CAUGHT IN THE WORK, both by evidence rather than review by luck:
+     1. My first version keyed on the 10th-percentile floor, which is 0.0 for any capture with >=10% digital silence.
+        Three existing tests failed, showing a normal speech-then-pause capture would have been called dead. It now
+        keys on the capture's LOUDEST FRAME, which a pause cannot make zero.
+     2. The first review found the branch UNREACHABLE whenever a render was supplied, because the older
+        flat-capture/render-not-found guards SystemExit first - so in production (the watcher always passes a render)
+        the new verdict would never have fired. The check now runs immediately after loading, before any render guard.
+        Verified: dead capture + render -> input_dead_or_muted, and dead + render + playback_end_s None -> the same.
+   Lane suite: 379 passed.

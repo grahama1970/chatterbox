@@ -43,6 +43,11 @@ DECAY_RESIDUE_WINDOW_MS = 300
 DECAY_RECOVERY_RATIO = 0.5
 # Item 388: below this fraction of full scale a ratio between two levels is noise, not evidence.
 DECAY_ASSERT_FLOOR = 0.002
+# Item 391: MEASURED on this rig 2026-12-13 - a capture of pure digital silence gives a 10th-percentile frame RMS of
+# exactly 0.00000, while the live room capture-01.wav gives 0.00049 and a deliberately quiet room (amp 60) gives
+# 0.00082. A floor under this bound is therefore an input that is not hearing the room at all (muted, unplugged, wrong
+# device), not a quiet room - and "no speech" for both sends an operator chasing the wrong problem.
+DEAD_INPUT_FLOOR_RMS = 1e-5
 # The listener's turn ends at the first silence longer than this, or at the measurement cap.
 REPLY_GAP_MS = 400
 REPLY_CAP_S = 30.0
@@ -233,6 +238,31 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
            floor_mult: float, render_path: Path | None = None, latency_s: float = 0.0,
            transcribe_model: str | None = None) -> dict:
     samples, sr = _load_mono(capture)
+    frame = max(1, sr * FRAME_MS // 1000)
+    count = len(samples) // frame
+    if count == 0:
+        raise SystemExit(f"{capture}: shorter than one {FRAME_MS} ms frame")
+    levels = [_rms(samples, i * frame, (i + 1) * frame) for i in range(count)]
+    capture_peak = max(levels) if levels else 0.0     # normalized frame RMS: no further division
+
+    # Item 391, ordered correctly (independent review F1): the dead-input verdict must be reachable BEFORE the
+    # render-alignment guards, which SystemExit on a flat capture. Otherwise a capture from a muted microphone with a
+    # render supplied exits with "no audible audio ... check the microphone", and the specific dead-input verdict -
+    # including the measured bound and the "this is not evidence the listener stayed silent" clause - never runs.
+    if capture_peak < DEAD_INPUT_FLOOR_RMS:
+        return {"reaction_present": False,
+                "refusal_code": "input_dead_or_muted",
+                "reason": (f"this capture's loudest frame is {capture_peak:.6f}, under the {DEAD_INPUT_FLOOR_RMS:g} "
+                           f"bound measured on this rig (a digital-silence capture measures 0.000000 while the live "
+                           f"room measures about 0.0005): the microphone is not hearing the room, so no reply could "
+                           f"be detected whatever happened. Check the source device, its mute state and its level "
+                           f"BEFORE re-running - this is not evidence that the listener stayed silent."),
+                "capture": str(capture), "noise_floor": round(min(levels), 6),
+                "capture_peak": round(capture_peak, 6),
+                "dead_input_bound": DEAD_INPUT_FLOOR_RMS,
+                "playback_end_s": playback_end_s,
+                "rig_problem": True}
+
     cancelled = None
     if render_path is not None:
         render, rsr = _load_mono(render_path)
@@ -261,15 +291,13 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
             # Where the render actually sat in the capture is the only honest answer to "when did
             # playback stop"; arithmetic on when the recorder started is a guess.
             playback_end_s = offset_s + len(render) / sr
-    frame = max(1, sr * FRAME_MS // 1000)
-    count = len(samples) // frame
-    if count == 0:
-        raise SystemExit(f"{capture}: shorter than one {FRAME_MS} ms frame")
-    levels = [_rms(samples, i * frame, (i + 1) * frame) for i in range(count)]
-
     ordered = sorted(levels)
     floor = ordered[max(0, int(len(ordered) * 0.10))]
     threshold = max(floor * floor_mult, ABS_FLOOR_RMS)
+    # The floor (10th percentile) is 0.0 whenever a capture contains >=10% digital silence - which is normal: a
+    # capture with speech then a long pause has floor 0 and is NOT dead. The capture's own loudest frame is the honest
+    # signal, so the dead-input test uses that (three existing tests caught this the first time round).
+
 
     first = int(playback_end_s * 1000 / FRAME_MS) + int(TAIL_GUARD_MS / FRAME_MS)
     horizon = first + int(max_gap_s * 1000 / FRAME_MS)
@@ -298,7 +326,6 @@ def detect(capture: Path, playback_end_s: float | None, max_gap_s: float, min_re
     residue_end = min(count, residue_from + int(DECAY_RESIDUE_WINDOW_MS / FRAME_MS))
     residue = max(levels[residue_from:residue_end], default=0.0)
 
-    capture_peak = max(levels) if levels else 0.0     # normalized frame RMS: no further division
     i = first
     decay_rejections: list[dict] = []
     while i < limit:
