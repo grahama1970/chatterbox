@@ -76,3 +76,19 @@ def test_the_vocabulary_cannot_say_pass_without_a_measured_reply():
     assert 'cls == "reply_measured" and transcript' in src
     # and the fallback branch is not PASS
     assert 'word, why = "UNMEASURED", f"nothing was measured' in src
+
+
+def test_the_entry_plays_a_stored_clip_so_only_one_sound_is_made():
+    """Item 416: espeak-ng opens its own sink-input even with -w/--stdout/-q, so a synthesized prompt played twice and
+    every run merged (playbacks_in_session 2). A stored clip means the run makes exactly one sound."""
+    src = ENTRY.read_text()
+    assert 'CHATTERBOX_PROMPT_CLIP' in src and 'assets/prompt.wav' in src
+    assert (ROOT / "scripts" / "assets" / "prompt.wav").is_file()
+
+
+def test_the_chain_receipt_is_invoked_from_the_scripts_directory():
+    """Inside a stdin heredoc __file__ is not the script, so resolving the chain receipt from it pointed at the caller's
+    cwd; the receipt then contained "can't open file" and every outcome claimed DISAGREES."""
+    src = ENTRY.read_text()
+    assert 'scripts_dir / "chain_receipt.py"' in src
+    assert 'Path(__file__).resolve().parent / "chain_receipt.py"' not in src

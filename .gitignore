@@ -46,6 +46,10 @@ checkpoints/
 
 # Ignore generated sample .wav files
 **/*.wav
+# Item 416/417: the ONE prompt clip the entry command plays must exist in a clean checkout. Without it listen_once falls
+# back to synthesizing with espeak-ng, which opens its own audio stream and merges every run into an unmeasurable
+# session - the exact defect items 415/416 exist to prevent. This is a single 2.6 s prompt, not generated corpus audio.
+!scripts/assets/prompt.wav
 
 # Local runtime output. Keep these paths in the repo so agents do not default
 # to host /tmp for receipts, logs, and resumable state.

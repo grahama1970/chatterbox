@@ -117,3 +117,35 @@ def test_a_window_that_stays_busy_after_the_wait_refuses_instead_of_continuing(t
     assert q.returncode == 8, (q.returncode, q.stdout, q.stderr)
     assert "STILL busy after the" in q.stderr or "still inside the capture window" in q.stderr
     assert "playing the render" not in q.stdout
+
+
+def test_a_half_written_tail_is_not_a_corrupt_log(tmp_path):
+    """Item 415, measured live: the watcher appends while the guard reads, so the last line can be truncated. Treating
+    that as UNREADABLE made the entry refuse ("the log could not be read") while the same guard run by hand said CLEAN -
+    a false refusal that wastes the very run the guard protects."""
+    log = tmp_path / "log.jsonl"
+    log.write_text('{"at":"2026-12-13T12:00:00-05:00","reply_classification":"no_audible_speech","playback_end_s":2.0}\n'
+                   '{"at":"2026-12-13T12:00:01-05:00","reply_cla')
+    q = subprocess.run(["python3", str(ROOT / "scripts" / "clean_window.py"), "--log", str(log), "--json"],
+                       capture_output=True, text=True)
+    assert q.returncode == 0, (q.returncode, q.stdout, q.stderr)
+    assert json.loads(q.stdout)["verdict"] in {"CLEAN", "BUSY"}
+
+
+def test_a_log_with_nothing_readable_still_fails_closed(tmp_path):
+    log = tmp_path / "junk.jsonl"
+    log.write_text("not json\nalso not json\n")
+    q = subprocess.run(["python3", str(ROOT / "scripts" / "clean_window.py"), "--log", str(log), "--json"],
+                       capture_output=True, text=True)
+    assert q.returncode == 3, (q.returncode, q.stdout)
+    assert json.loads(q.stdout)["verdict"] == "UNREADABLE"
+
+
+def test_a_synthesizer_stream_is_not_counted_as_a_prompt_playback():
+    """Item 416: `espeak-ng -w file.wav` opens its own audio stream (idle control 0 events, espeak 1), so a synthesized
+    prompt played twice and every run merged into a session that could never measure a reply."""
+    src = (ROOT / "scripts" / "play_watcher.py").read_text()
+    assert '_SYNTHESIZER_APPS = {"espeak-ng", "espeak"' in src
+    assert "ignoring synthesizer stream" in src
+    drill = (ROOT / "scripts" / "human_reply_drill.sh").read_text()
+    assert "PULSE_PROP_application.name=chatterbox-drill" in drill

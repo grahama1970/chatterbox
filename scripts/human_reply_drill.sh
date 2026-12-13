@@ -208,7 +208,13 @@ python3 "$HERE/drill_provenance.py" --log "$LOG" --render "$RENDER" --provenance
   || echo "  (warning: could not record the prompt provenance; the run continues but this reply will not name its clip)" >&2
 
 echo "=== playing the render ($(basename "$RENDER")) through $SINK"
-paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }
+# Mark the prompt stream (item 416): anything else on this machine that opens a stream - including the espeak-ng
+# synthesizer that wrote this clip - must be attributable and separable from the prompt.
+# `PULSE_PROP_application.name=x paplay ...` is NOT an assignment prefix in bash - the dot makes it a command name, so
+# the shell tried to run "PULSE_PROP_application.name=chatterbox-drill" and died with "command not found" (bash -x
+# caught it live: playback failed, exit 3). env sets the property properly.
+env 'PULSE_PROP_application.name=chatterbox-drill' 'PULSE_PROP_application.process.binary=chatterbox-drill' \
+  paplay -d "$SINK" "$RENDER" || { echo "playback failed" >&2; exit 3; }
 
 echo
 echo "================================================================"

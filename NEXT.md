@@ -15514,7 +15514,7 @@ t
        so it exercises the gate it claims to test.
    Suites: system python3 434 passed; .venv 426 passed, 2 skipped.
 
-415. [ ] NO ONE HAS RUN THE COMMAND I JUST BUILT
+415. [x] NO ONE HAS RUN THE COMMAND I JUST BUILT
    WHY THIS IS NEXT. Item 414's evidence is that the front door REFUSES correctly (BUSY, RIG_FAILURE). Its three other
    outcomes - PASS, UNMEASURED - have never been produced by a real invocation of `bash scripts/listen_once.sh`, because
    both require a clean window and a real playback. That is the same gap this lane keeps finding: a mechanism proven by
@@ -15557,9 +15557,24 @@ t
    MEASURED FACT for the next item: `pactl subscribe` during ONE drill showed exactly one `Event 'new' on sink-input
        #1353339` and the watcher then recorded playbacks_in_session 1 (no_audible_speech). The player does not duplicate
        itself, so "playbacks 2" comes from the watcher's own accounting, not from paplay.
-   Suites: system python3 434 passed; .venv 426 passed, 2 skipped.
+   CLOSED 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-415d-receipt.json). All three clauses now
+   hold on LIVE evidence from real invocations with no flags:
+     (a) `bash scripts/listen_once.sh` at 12:10:31 printed RESULT: UNMEASURED, "row : 2026-12-13T12:10:44-05:00",
+         "receipt : /tmp/listen-once-turn-20261213T121031.chain.json".
+     (b) The chain receipt AGREED: "corpus : eligible=False - classification is 'no_audible_speech', not a measured
+         reply", with no disagreement note. Watcher row: no_audible_speech, playbacks_in_session 1, playback_end_s 2.571.
+     (c) Both no-speaker runs (12:09:54, 12:10:44) are annotated TEST_TRAFFIC; read back test_traffic True.
+   Two more defects were found by RUNNING it, and both were mine:
+     - `PULSE_PROP_application.name=chatterbox-drill paplay ...` is not a valid assignment prefix (the dot makes it a
+       command name), so playback died with "command not found" and the entry refused rc 3. bash -x showed it; fixed
+       with `env`.
+     - The chain receipt path came from `__file__` inside a stdin heredoc, which is not the script: it pointed at the
+       caller's cwd, so the receipt held "can't open file" and EVERY outcome falsely claimed DISAGREES. The scripts
+       directory is now passed in explicitly.
+   Suites: system python3 439 passed; .venv 431 passed, 2 skipped; tests/test_listen_once.py 6 passed;
+       tests/test_clean_window.py 10 passed.
 
-416. [ ] ONE PROMPT STILL COUNTS AS TWO PLAYBACKS, SO NO RUN CAN EVER BE A MEASURABLE SESSION
+416. [x] ONE PROMPT STILL COUNTS AS TWO PLAYBACKS, SO NO RUN CAN EVER BE A MEASURABLE SESSION
    WHY THIS IS NEXT. It is the only thing standing between the lane and a measurable session: every run through the entry
    ends as unmeasurable_rig_audio_joined (playbacks_in_session 2), which is why item 415(b) cannot be satisfied and why
    the lane has still never measured a human reply. Item 413 stopped runs from starting inside a live session, and the
@@ -15582,3 +15597,34 @@ t
    chatterbox service, a cue, a second player), record it as such and make the instrument refuse to call that session
    measurable - do not paper over it by loosening the counter, because a counter relaxed to make runs pass is how a
    merged session becomes a fake reply.
+   CLOSED 2026-12-13, and the refute condition is exactly what happened: the second "playback" WAS a real audio stream
+   started by the lane itself. Measured:
+     - An idle 12 s control produced ZERO sink-input events, so the machine was not making ambient sound.
+     - `espeak-ng -w file.wav` alone produced ONE sink-input. So did `--stdout`, `-q`, AUDIODEV=null,
+       ALSOFT_DRIVERS=null and SDL_AUDIODRIVER=dummy: espeak-ng always opens an audio stream.
+     - The drill synthesized its prompt with espeak-ng and then played it with paplay, so each synthesized run made TWO
+       streams, the watcher counted playbacks_in_session 2, and the session was unmeasurable_rig_audio_joined forever.
+     - One `paplay` alone produces exactly one stream (`pactl subscribe` showed a single `new` on one sink-input).
+   (b) The counter was NOT loosened. Instead the lane stopped making a second sound: scripts/assets/prompt.wav is a
+       stored 2.6 s clip and the entry passes it with --render, so a run makes exactly ONE sound and synthesizes nothing.
+       The watcher additionally ignores a stream whose application.name is espeak-ng/espeak, so a synthesizer can never
+       be counted as a prompt playback, and the drill marks its own stream with
+       `env 'PULSE_PROP_application.name=chatterbox-drill'`.
+   (c) One real entry run on an idle window produced playbacks_in_session 1 / no_audible_speech and a chain receipt that
+       AGREES (see 415(b)), which is what closed 415's last clause.
+   Suites: system python3 439 passed; .venv 431 passed, 2 skipped.
+
+417. [ ] THE INSTRUMENT IS READY AND THE LANE STILL HAS NEVER HEARD A HUMAN REPLY
+   WHY THIS IS NEXT. Items 388-416 built and proved: refusal levels, pre-flight, provenance, retention, rehearsal,
+   retraction, annotation, attribution, transcription, chain receipt, test-traffic marking, a clean-window guard, one
+   no-flag entry command, and now a run that makes exactly one sound and lands as a measurable session. Every gate around
+   the human step is proven by its refusals and by no-speaker runs. The lane's headline number is still ZERO human
+   replies, and the only thing that can change that is a person speaking into the microphone.
+   WHAT "DONE" MEANS.
+     (a) One real run of `bash scripts/listen_once.sh` in which a PERSON speaks the line it shows, ending in
+         RESULT: PASS with the measured words printed back.
+     (b) That row is attributed (turn id from the entry) and corpus_eligible with the chain receipt agreeing, so it can be
+         used as corpus material rather than merely counted.
+     (c) The day readout's live-only numbers move: reply_measured and attributed both increment, with the turn named.
+   REFUTE CONDITION. If a PASS run produces a reply whose words cannot be read back, the item records that plainly and
+   does NOT count it as a measured reply - an unreadable reply is a transcription failure, not a human reply.

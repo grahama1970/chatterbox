@@ -45,11 +45,23 @@ def assess(log: pathlib.Path, window_s: float, max_wait_s: float, now: datetime.
         return {"verdict": "UNREADABLE", "why": f"no log at {log}"}
     last_playback = None
     last_row = None
+    parsed = 0
+    skipped = 0
     try:
-        for line in log.read_text().splitlines():
+        text = log.read_text()
+        for line in text.splitlines():
             if not line.strip():
                 continue
-            r = json.loads(line)
+            # Item 415, measured live: the watcher appends while we read, so the LAST line can be half-written. Treating
+            # that as UNREADABLE made the entry refuse with "the log could not be read" while the same guard run by hand
+            # said CLEAN - a false refusal that wastes exactly the run this guard exists to protect. A truncated tail is
+            # not a corrupt log; it is a log being written. Skip what cannot be read, but fail closed if NOTHING parses.
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                skipped += 1
+                continue
+            parsed += 1
             at = _parse(str(r.get("at", "")))
             if at is None:
                 continue
@@ -61,8 +73,10 @@ def assess(log: pathlib.Path, window_s: float, max_wait_s: float, now: datetime.
             if r.get("playback_end_s") is not None or r.get("playback_sink"):
                 if last_playback is None or at > last_playback:
                     last_playback = at
-    except (OSError, json.JSONDecodeError) as e:
+    except OSError as e:
         return {"verdict": "UNREADABLE", "why": f"{type(e).__name__}: {e}"}
+    if parsed == 0 and skipped:
+        return {"verdict": "UNREADABLE", "why": f"none of {skipped} line(s) in the log could be read"}
 
     reference = max([t for t in (last_playback, last_row) if t is not None], default=None)
     if reference is None:

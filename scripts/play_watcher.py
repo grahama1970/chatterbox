@@ -347,6 +347,30 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
     return (now - last_heartbeat) >= interval
 
 
+# Item 416, measured: `espeak-ng -w file.wav` opens an audio stream of its own (an idle 12 s control period produced
+# ZERO sink-input events; running espeak-ng alone produced one; AUDIODEV=null and friends do not stop it). The drill
+# synthesizes its prompt with espeak-ng and then plays it with paplay, so every synthesized prompt produced TWO streams,
+# was counted as playbacks_in_session 2, and was therefore classified unmeasurable_rig_audio_joined - a session that can
+# never measure a reply. The synthesizer's stream is not a prompt playback, so it is not counted.
+_SYNTHESIZER_APPS = {"espeak-ng", "espeak", "espeak-ng.exe"}
+
+
+def _app_for_input(input_id: str) -> str | None:
+    """The application.name of a sink-input (item 416). Used to recognise a synthesizer's own output stream."""
+    try:
+        q = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    current = None
+    for line in q.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("Sink Input #"):
+            current = line.split("#", 1)[1].strip()
+        elif current == input_id and line.startswith("application.name ="):
+            return line.split("=", 1)[1].strip().strip('"')
+    return None
+
+
 def _sink_for_input(input_id: str) -> str | None:
     """Which sink an input is playing to (item 401). The watcher used to count every sink-input as a render, so any
     browser tab or notification produced a phantom playback."""
@@ -536,6 +560,14 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                             # which sink each one came from. If we cannot tell, count it and SAY so - a watcher that
                             # silently stops hearing the drill is worse than one that hears too much.
                             inp = line.split("#", 1)[1].strip().split()[0] if "#" in line else ""
+                            app = _app_for_input(inp) if inp else None
+                            if app and app.lower() in _SYNTHESIZER_APPS:
+                                # Item 416: a synthesizer writing its prompt IS the prompt being prepared, not a
+                                # second playback. Counting it merged every synthesized drill run into a session that
+                                # could never measure a reply (playbacks_in_session 2 -> unmeasurable_rig_audio_joined).
+                                print(f"[watch] ignoring synthesizer stream {inp} ({app}) - not a prompt playback",
+                                      flush=True)
+                                continue
                             got = _sink_for_input(inp) if inp else None
                             if watched_sink is None or got is None:
                                 unfiltered += 1

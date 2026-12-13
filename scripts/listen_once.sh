@@ -41,15 +41,32 @@ echo
 
 OUT=$(mktemp /tmp/listen-once-XXXXXX)
 trap 'rm -f "$OUT"' EXIT
+# Item 416, measured: letting the drill synthesize with espeak-ng put a SECOND audio stream on the machine (espeak opens
+# its own sink-input even with -w/--stdout/-q, and no AUDIODEV/ALSOFT variable suppresses it). The watcher counted that
+# stream, so every synthesized run was playbacks_in_session 2 and could never be a measurable session. A stored clip
+# means the run makes exactly ONE sound: the prompt.
+PROMPT_CLIP=${CHATTERBOX_PROMPT_CLIP:-$HERE/assets/prompt.wav}
+RENDER_ARG=()
+if [[ -f "$PROMPT_CLIP" ]]; then
+  RENDER_ARG=(--render "$PROMPT_CLIP")
+  echo "  prompt: $(basename "$PROMPT_CLIP") in this checkout (nothing is synthesized, so only one sound plays)."
+else
+  echo "  prompt: no stored clip at $PROMPT_CLIP, so the drill will synthesize one with espeak-ng - that opens a second"
+  echo "          audio stream and the run may merge into an unmeasurable session. Nothing is lost if it does."
+fi
 bash "$HERE/human_reply_drill.sh" --turn-id "$TURN_ID" --log "$LOG" \
-     --window-s "$WINDOW_S" --max-wait-s "$MAX_WAIT_S" >"$OUT" 2>&1
+     --window-s "$WINDOW_S" --max-wait-s "$MAX_WAIT_S" "${RENDER_ARG[@]}" >"$OUT" 2>&1
 RC=$?
 
 # Map the drill's verdict onto the four words a person needs, and be strict: PASS requires a measured reply AND words.
-python3 - "$OUT" "$RC" "$LOG" "$TURN_ID" <<'PY'
+python3 - "$OUT" "$RC" "$LOG" "$TURN_ID" "$HERE" <<'PY'
 import json, pathlib, subprocess, sys
 
 out_path, rc, log, turn = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+# Item 415b, found live: inside a stdin heredoc __file__ is not the script, so this resolved to the CALLER's cwd,
+# the chain receipt never ran, and every outcome printed "the chain receipt DISAGREES" because the receipt file
+# contained a "can't open file" error instead of a verdict. The directory is passed in explicitly.
+scripts_dir = pathlib.Path(sys.argv[5])
 raw = pathlib.Path(out_path).read_text()
 
 def payloads(text):
@@ -97,7 +114,7 @@ print(f"RESULT: {word}")
 print(f"  {why}")
 row_at = ((payload or {}).get("row") or {}).get("at")
 if row_at:
-    q = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve().parent / "chain_receipt.py"),
+    q = subprocess.run([sys.executable, str(scripts_dir / "chain_receipt.py"),
                         "--at", row_at, "--json"], capture_output=True, text=True)
     print(f"  row     : {row_at}")
     rec = pathlib.Path(f"/tmp/listen-once-{turn}.chain.json")
