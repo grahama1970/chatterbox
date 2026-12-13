@@ -568,3 +568,39 @@ def test_a_refused_run_leaves_a_trace_that_never_moves_a_rate(tmp_path):
     assert row["attempt"] is None and row["playbacks_in_session"] is None   # never a capture
     assert row["preflight_verdict"] == "RIG_FAILURE" and row["capture_peak"] == 0.0
     assert row["dead_input_bound"] == 1e-05
+
+
+def test_the_drill_runs_with_no_arguments_and_states_its_plan(tmp_path):
+    """Item 397: the drill is the lane's only human step, so every flag is a way for that one run to fail for a reason
+    unrelated to the speaker. With no arguments it must resolve a clip, state what it will do, and stop cleanly with
+    --plan."""
+    import json, shutil, subprocess
+    drill = Path(__file__).resolve().parents[1] / "scripts" / "human_reply_drill.sh"
+    if shutil.which("espeak-ng") is None:
+        import pytest
+        pytest.skip("espeak-ng is what makes the no-argument path work; absent here")
+    r = subprocess.run(["bash", str(drill), "--plan"], capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    out = r.stdout
+    for field in ("render :", "sink   :", "mic    :", "speak  :", "line   :"):
+        assert field in out, (field, out)
+    # provenance is stated, never implied: a synthesized prompt must say so
+    assert "from " in out, out
+    assert ("synthesized locally" in out) or ("canonical clip" in out) or ("env CHATTERBOX_DRILL_RENDER" in out), out
+    # and the resolved clip is a real, readable wav
+    import wave
+    render = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.strip().startswith("render :")][0]
+    with wave.open(render) as w:
+        assert w.getnframes() > 0 and w.getframerate() > 0, render
+
+
+def test_a_missing_render_gives_one_actionable_step_not_a_flag_list(tmp_path):
+    import subprocess
+    drill = Path(__file__).resolve().parents[1] / "scripts" / "human_reply_drill.sh"
+    r = subprocess.run(["bash", str(drill), "--render", str(tmp_path / "absent.wav")],
+                       capture_output=True, text=True)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    err = r.stderr
+    assert "render not found" in err, err
+    assert "next:" in err, err                       # one next step, named
+    assert "--sink" not in err and "usage" not in err.lower(), err   # not a flag list

@@ -14819,7 +14819,7 @@ t
    (build() appends the problem and sets ok False), so the summary cannot say "refused" beside a sound receipt.
    Lane suite: 384 passed.
 
-397. [ ] THE ONLY HUMAN STEP MUST HAVE NO ARGUMENTS TO GET RIGHT
+397. [x] THE ONLY HUMAN STEP MUST HAVE NO ARGUMENTS TO GET RIGHT
    WHY THIS IS NEXT. The lane's remaining dependency is a human run, and the drill still presents flags (--render,
    --sink, --source, --wait, --line). Every flag is a way for the one run this lane gets to fail for a reason that has
    nothing to do with the speaker. Tonight's evidence: a 2 s render at the default sink produced a capture whose loudest
@@ -14835,3 +14835,36 @@ t
    REFUTE CONDITION. If defaulting the render could measure the WRONG clip (e.g. an old file, or a render that does not
    match the line the speaker is told to say), the default must be refused in favour of an explicit path - a default
    that silently mismatches the transcript would invalidate the only human measurement this lane can get.
+   DONE 2026-12-13. Reviewer: deepseek PASS (/tmp/chatterbox-397-receipt.json, verdict captured).
+   (a) The hard default render path - /mnt/storage12tb/embry-voice/turns/listener_real.wav - DOES NOT EXIST on this
+       workstation, which is why a no-argument run used to die at "render not found". The drill now resolves a clip in a
+       stated order: explicit --render, $CHATTERBOX_DRILL_RENDER, the canonical clip if present, else espeak-ng
+       synthesizes the very line the speaker is told to say. No-argument `--plan` exits 0 having resolved one.
+   (b) The plan is printed before anything plays: render (with its provenance), sink, mic, speak seconds, and the exact
+       line. Executed: "render : /tmp/hrd-render-hGJ9Vl.wav / from synthesized locally from the line with espeak-ng
+       (NOT a real recording)", sink alsa_output....Jabra..., mic alsa_input....Anker..., speak 6s, line "The kettle is
+       on the counter and the tea is ready".
+   (c) A missing render gives ONE next step, not a flag list: rc 2, "render not found: /tmp/nope.wav (source: explicit)"
+       then "next: pass --render <a real wav>, or omit --render so espeak-ng synthesizes the line".
+   The synthesized clip was verified to be real audio: 57,363 frames at 22,050 Hz, mono, 2.6 s.
+   Refute condition held: provenance is stated on every branch of the resolution, and the synthesized clip is built from
+   the same $LINE exported as CHATTERBOX_REFERENCE_TEXT, so the prompt and the reference cannot silently diverge.
+   The audible run itself was not performed here (it would play through the speakerphone and wait for a human at
+   midnight); --plan and the two fixture tests cover the interface, and the human run is item 359.
+   Lane suite: 386 passed.
+
+398. [ ] A REPLY MUST NAME THE CLIP THAT PROMPTED IT
+   WHY THIS IS NEXT. Item 397 lets the drill synthesize its prompt clip into a temp file, and nothing records which clip
+   was used: the row carries the transcript, the reference text and the capture, but not the render. So a measured reply
+   cannot be tied to the prompt that produced it, and a temp clip left in /tmp is indistinguishable from one that was
+   actually used. That is the same provenance hole this lane closed for captures, quiet time and refusals.
+   WHAT "DONE" MEANS.
+     (a) The drill records the render it used on the row it files (path, provenance, and for a synthesized clip the text
+         it was synthesized from), so a reply is attributable to its prompt.
+     (b) A synthesized prompt clip is copied to a durable location (or regenerated deterministically) instead of living
+         only in /tmp, and the row's path still resolves after a reboot.
+     (c) Proven by running the drill's row-filing path against a fixture: the row names the render, its provenance and
+         (for synthesized) the source text, and the named path exists on disk afterwards.
+   REFUTE CONDITION. If naming the render on the row would change any rate or require the render to exist forever (e.g.
+   the row becomes unreadable after cleanup), the render must be recorded as TEXT provenance rather than a hard path -
+   a row that breaks when a temp file is cleaned is worse than a row that names the prompt without a path.

@@ -23,7 +23,8 @@
 set -uo pipefail
 
 HERE=$(dirname "$0")
-RENDER=/mnt/storage12tb/embry-voice/turns/listener_real.wav
+RENDER=""            # resolved below: explicit, env, canonical path, or synthesized from the line (item 397)
+PLAN_ONLY=0
 SINK=""; SOURCE=""; WAIT=6; WER_MAX=0.30
 LINE="The kettle is on the counter and the tea is ready"
 LOG=/mnt/storage12tb/skills/chatterbox-speak/outputs/play-watch.jsonl
@@ -37,11 +38,40 @@ while [[ $# -gt 0 ]]; do
     --line) LINE="${2:?}"; shift 2 ;;
     --log) LOG="${2:?}"; shift 2 ;;
     --wer-max) WER_MAX="${2:?}"; shift 2 ;;
+    --plan) PLAN_ONLY=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-[[ -f "$RENDER" ]] || { echo "render not found: $RENDER" >&2; exit 2; }
+# Item 397: this drill is the lane's only human step, so a no-argument run must work. The render is resolved with a
+# STATED provenance, because a default that silently measures the wrong clip would invalidate the one measurement this
+# lane can get. Order: explicit --render, $CHATTERBOX_DRILL_RENDER, the canonical clip if present, else synthesize the
+# line locally with espeak-ng (never a network call).
+RENDER_SOURCE="explicit"
+if [[ -z "$RENDER" && -n "${CHATTERBOX_DRILL_RENDER:-}" ]]; then
+  RENDER="$CHATTERBOX_DRILL_RENDER"; RENDER_SOURCE="env CHATTERBOX_DRILL_RENDER"
+fi
+CANONICAL_RENDER=/mnt/storage12tb/embry-voice/turns/listener_real.wav
+if [[ -z "$RENDER" && -f "$CANONICAL_RENDER" ]]; then
+  RENDER="$CANONICAL_RENDER"; RENDER_SOURCE="canonical clip"
+fi
+if [[ -z "$RENDER" ]]; then
+  if command -v espeak-ng >/dev/null; then
+    RENDER=$(mktemp /tmp/hrd-render-XXXXXX.wav)
+    espeak-ng -w "$RENDER" "$LINE" 2>/dev/null || { echo "espeak-ng could not write a prompt clip" >&2; exit 3; }
+    RENDER_SOURCE="synthesized locally from the line with espeak-ng (NOT a real recording)"
+  else
+    echo "no prompt clip available: pass --render <file.wav>, or install espeak-ng so one can be synthesized." >&2
+    echo "one command that works on a workstation with espeak-ng:" >&2
+    echo "  bash $HERE/human_reply_drill.sh --render \"\$(mktemp -u /tmp/prompt-XXXX.wav)\"   # needs a clip at that path" >&2
+    exit 2
+  fi
+fi
+if [[ ! -f "$RENDER" ]]; then
+  echo "render not found: $RENDER (source: $RENDER_SOURCE)" >&2
+  echo "next: pass --render <a real wav>, or omit --render so espeak-ng synthesizes the line" >&2
+  exit 2
+fi
 if [[ -z "$SINK" ]]; then
   SINK=$(pactl list short sinks | awk '$2 ~ /Jabra/ {print $2; exit}')
   [[ -n "$SINK" ]] || { echo "no Jabra sink found; pass --sink" >&2; exit 2; }
@@ -66,6 +96,18 @@ ROWS_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
 export CHATTERBOX_REFERENCE_TEXT="$LINE"
 pactl suspend-sink "$SINK" 0 2>/dev/null || true
 echo
+echo "plan (nothing has been played yet):"
+echo "  render : $RENDER"
+echo "           from $RENDER_SOURCE"
+echo "  sink   : $SINK"
+echo "  mic    : $SOURCE"
+echo "  speak  : ${WAIT}s after the clip"
+echo "  line   : \"$LINE\""
+if [[ "$PLAN_ONLY" -eq 1 ]]; then
+  echo "  (--plan: stopping here; drop --plan to run it)"
+  exit 0
+fi
+
 # Item 393: verify the microphone from the unit's OWN last capture before spending a human run. This never opens a
 # second stream (a second parec beside the unit gets near-silence), and it refuses before the prompt appears.
 python3 "$HERE/drill_preflight.py" --log "$LOG"
