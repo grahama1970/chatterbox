@@ -38,6 +38,14 @@ import reaction_capture as rc  # noqa: E402
 OUT_ROOT = pathlib.Path("/mnt/storage12tb/skills/chatterbox-speak/outputs")
 # A playback shorter than this cannot be measured: the recorder opens after the stream starts, so a
 # shorter span means we arrived late. Reported as invalid, never as a measured absence.
+# Item 377: a single late beat is NOT evidence of death. The loop runs transcription synchronously (measured
+# 2.0 s per 3 s clip through the lane venv, plus ~1-2 s filing), so a beat can legitimately be late by ~10 s under
+# load. One missed beat therefore gets its own label; DOWNTIME needs at least two missed beats.
+BEAT_LATE_S = 1.2       # multiplier: cadence held
+BEAT_DEAD_S = 2.0       # multiplier: two beats missed -> the process was not running. 2 x 60 s = 120 s
+                        # is tight on purpose: the largest VERIFIED live-but-busy span is 102 s (item 375), so
+                        # 120 s leaves only 18 s - the cheap direction to be wrong in is under-claiming death
+                        # (missed_beats claims nothing), not over-claiming it.
 IDLE_GAP_S = 600.0      # a gap beyond 10 min means the watcher was not running; 8-min checks stay continuous
 # Item 374: while idle the watcher writes one heartbeat row per interval. A gap in the log then means the PROCESS
 # was not running (no heartbeat across it), which the rows could not previously distinguish from a quiet room.
@@ -436,14 +444,22 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             # a 60 s interval was called "quiet" here and "downtime" by the main branch - the same evidence with
             # two labels. Beats are the evidence themselves in this branch, so "inside" is measured against cadence.
             detail.append({"from": a.isoformat(), "to": b.isoformat(), "gap_s": round(gap_s, 1),
-                           "label": ("quiet" if gap_s <= interval * 1.2 else "downtime"),
-                           "heartbeats_inside": 0, "cadence_held": gap_s <= interval * 1.2})
+                           "label": ("quiet" if gap_s <= interval * BEAT_LATE_S else
+                                     ("downtime" if gap_s > interval * BEAT_DEAD_S else "missed_beats")),
+                           "heartbeats_inside": 0, "cadence_held": gap_s <= interval * BEAT_LATE_S})
         downtime_s = sum(d["gap_s"] for d in detail if d["label"] == "downtime")
+        late_only_s = sum(d["gap_s"] for d in detail if d["label"] == "missed_beats")
         window = {"known": True, "first": heartbeats[0].get("at"), "last": heartbeats[-1].get("at"),
                   "span_s": round(span, 1), "span_human": _human(span),
                   "heartbeat_rows": len(heartbeats), "heartbeat_interval_s": hb_interval,
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
-                  "quiet_gap_s": round(span - downtime_s, 1), "unattributed_s": 0.0,
+                  # quiet is the REMAINDER, so it must subtract both failing bands: subtracting only downtime
+                  # let a missed-beat gap be counted as quiet observation (independent review, item 377 round 2).
+                  "quiet_gap_s": round(span - downtime_s - late_only_s, 1), "unattributed_s": 0.0,
+                  # Consecutive beats cannot be indistinguishable (every gap is beat evidence), so this is 0 -
+                  # but the field must exist, or a summary prints "indistinguishable None" (review F3).
+                  "indistinguishable_s": 0.0,
+                  "missed_beats_s": round(late_only_s, 1),
                   "continuous": downtime_s == 0, "gaps": detail,
                   "note": (f"no playbacks in the window; {len(heartbeats)} heartbeats confirm the watcher was "
                            f"alive" + ("" if downtime_s == 0 else
@@ -466,13 +482,30 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             gap_s = (b - a).total_seconds()
             inside = [t for t in hb_stamps if a < t < b]
             interval = hb_interval or HEARTBEAT_S
-            if inside:
-                label = "quiet"                      # a beat inside the gap proves the process was alive
-            elif hb_stamps and gap_s > interval * 1.2:
-                # No beat inside a gap longer than the beat interval: a live idle watcher would have written one,
-                # so the process was not running. Measured 2026-12-12: an 80 s unit stop was previously labelled
-                # "quiet" because 80 < 2*300, i.e. the report claimed liveness it had not observed.
+            # Beats that were written LATER cannot testify about a gap that happened before the first one.
+            # Measured 2026-12-12: every one of the 22 gaps before the first heartbeat row (17:20 -> 18:45,
+            # a pre-heartbeat era) was labelled downtime/missed_beats using beats that did not exist yet -
+            # 100% of the reported downtime_s sat in that window. A gap with no beat before it is UNKNOWN.
+            beats_before = any(t <= a for t in hb_stamps)
+            # COVERAGE, not merely presence: the beats that fall inside the gap (plus its own endpoints) cover it
+            # when no stretch between them exceeds the tolerance. A single beat in the middle of a long gap leaves
+            # the rest uncovered, and its later timestamp cannot testify about the earlier time.
+            points = [a, *inside, b]
+            deltas = [(y - x).total_seconds() for x, y in zip(points, points[1:])]
+            biggest_inside = max(deltas) if deltas else gap_s
+            if inside and biggest_inside <= interval * BEAT_LATE_S:
+                label = "quiet"
+            elif not beats_before:
+                # No beat at or before the gap started: the mechanism was not running yet, whatever beats exist
+                # later. Death and suspicion cannot be inferred from evidence that post-dates the gap.
+                label = "unknown_no_heartbeats"
+            elif gap_s > interval * BEAT_DEAD_S:
+                # At least two beats missing with no beat inside: the process was not running.
                 label = "downtime"
+            elif hb_stamps and gap_s > interval * BEAT_LATE_S:
+                # ONE beat late. A live-but-stalled loop (transcription runs synchronously) produces exactly this,
+                # so calling it downtime would claim death without evidence. This band claims nothing.
+                label = "missed_beats"
             elif not hb_stamps and gap_s > IDLE_GAP_S:
                 label = "unknown_no_heartbeats"
             else:
@@ -486,6 +519,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         unknown_s = sum(d["gap_s"] for d in detail if d["label"] == "unknown_no_heartbeats")
         quiet_gaps = sum(d["gap_s"] for d in detail if d["label"] == "quiet")
         unclear_s = sum(d["gap_s"] for d in detail if d["label"] == "indistinguishable")
+        late_s = sum(d["gap_s"] for d in detail if d["label"] == "missed_beats")
         biggest = max((d["gap_s"] for d in detail), default=0.0)
         # A short unbeat gap does not condemn the window - it is simply not proof of liveness - but it is
         # reported (indistinguishable_s) so a reader can see how much of the span rests on assumption.
@@ -498,6 +532,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                   "downtime_s": round(downtime_s, 1), "downtime_human": _human(downtime_s),
                   "quiet_gap_s": round(quiet_gaps, 1),
                   "indistinguishable_s": round(unclear_s, 1),
+                  "missed_beats_s": round(late_s, 1),
                   "unattributed_s": round(unknown_s, 1),
                   "gaps": detail,
                   "note": (None if continuous else

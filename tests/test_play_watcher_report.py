@@ -179,7 +179,10 @@ def test_window_reports_span_and_calls_a_gappy_observation_intermittent(tmp_path
 def test_a_short_dense_observation_is_not_dressed_up_as_a_day(tmp_path, capsys):
     rows = [_row(at=f"2026-12-12T18:0{m}:00-05:00") for m in range(4)]
     _, out = report_out(rows, tmp_path, capsys)
-    assert out["window"]["continuous"] is True
+    # With no heartbeat rows anywhere, liveness is unproven for every gap: the window is reported with its real
+    # span but is NOT called continuous, and each gap says the beat mechanism was not running yet.
+    assert out["window"]["continuous"] is False
+    assert {g["label"] for g in out["window"]["gaps"]} == {"unknown_no_heartbeats"}
     assert out["window"]["span_s"] == 180.0
     assert out["window"]["span_human"] == "3min"   # 180 s renders as minutes, not seconds
 
@@ -222,7 +225,7 @@ def test_an_attributed_reply_is_counted_when_both_facts_are_present(tmp_path, ca
 
 # --- item 374: heartbeat rows, and the silence they attribute ----------------------------------------------
 
-def _beat(at, interval=2.0):
+def _beat(at, interval=60.0):      # the interval the watcher actually runs at, not a token value
     return {"schema": "chatterbox.play_watch.v1", "heartbeat": True, "at": at,
             "heartbeat_s": interval, "attempt": None, "playbacks_in_session": 0,
             "reply_classification": "heartbeat"}
@@ -240,15 +243,17 @@ def test_heartbeat_rows_cannot_move_any_rate(tmp_path, capsys):
 
 
 def test_a_gap_with_no_heartbeat_is_called_downtime(tmp_path, capsys):
-    rows = [_row(at="2026-12-12T18:00:00-05:00"),
+    rows = [_beat("2026-12-12T17:59:00-05:00"),
+            _row(at="2026-12-12T18:00:00-05:00"),
             _row(at="2026-12-12T18:05:00-05:00"),          # 5 min with no beat inside it
             _beat("2026-12-12T18:09:00-05:00"),
             _row(at="2026-12-12T18:10:00-05:00")]
     _, out = report_out(rows, tmp_path, capsys)
-    gap = out["window"]["gaps"][0]
+    gap = out["window"]["gaps"][0]      # gaps are built from non-beat rows: 18:00 -> 18:05
     assert gap["heartbeats_inside"] == 0, gap
     assert gap["label"] == "downtime", gap
-    assert out["window"]["downtime_s"] == 300.0
+    # Both gaps are uncovered beyond the tolerance, so both are downtime: 300 s + 300 s.
+    assert out["window"]["downtime_s"] == 600.0, out["window"]
     assert "DOWNTIME" in out["window"]["note"]
 
 
@@ -300,9 +305,10 @@ def test_a_gap_with_no_beat_inside_is_never_called_quiet(tmp_path, capsys):
             _row(at="2026-12-12T18:05:00-05:00")]      # 220 s, no beat inside
     _, out = report_out(rows, tmp_path, capsys)
     labels = [g["label"] for g in out["window"]["gaps"]]
-    # With NO heartbeat rows anywhere, liveness is unproven for every gap: the honest label is not "quiet".
+    # With NO heartbeat rows anywhere, liveness is unproven for every gap - and so is downtime: the beat
+    # mechanism was not running yet, so the only honest label is "unknown_no_heartbeats".
     assert "quiet" not in labels, labels
-    assert set(labels) == {"indistinguishable"}, labels
+    assert set(labels) == {"unknown_no_heartbeats"}, labels
     # And a gap longer than the idle threshold is explicitly unknown rather than quietly assumed.
     rows2 = [_row(at="2026-12-12T18:00:00-05:00"), _row(at="2026-12-12T18:20:00-05:00")]
     _, out2 = report_out(rows2, tmp_path, capsys)
@@ -322,7 +328,8 @@ def test_a_long_beatless_gap_outranks_a_stale_beat_interval(tmp_path, capsys):
     assert out["window"]["heartbeat_interval_s"] == 60.0, "must use the most recent beat, not the first"
     assert gaps[0]["label"] == "quiet" and gaps[0]["heartbeats_inside"] == 2
     assert gaps[1]["heartbeats_inside"] == 0
-    assert gaps[1]["label"] == "downtime", gaps[1]
+    # 120 s == 2 x 60 s: exactly two beats' worth, with one beat already missed -> not yet "downtime".
+    assert gaps[1]["label"] == "missed_beats", gaps[1]
 
 
 def test_one_rule_for_both_branches(tmp_path, capsys):
@@ -333,20 +340,28 @@ def test_one_rule_for_both_branches(tmp_path, capsys):
     _, ok = report_out(beats_ok, tmp_path, capsys)
     assert {g["label"] for g in ok["window"]["gaps"]} == {"quiet"}, ok["window"]["gaps"]
 
-    # A 100 s gap with a 60 s interval is the DISCRIMINATING case: 100 > 1.2*60 (downtime under the shared rule)
-    # but 100 < 2*60 (quiet under the retired 2x rule). A fixture above 2x would pass under BOTH rules and catch
-    # nothing - which is what the first version of this test did.
+    # Each band must be reached by BOTH branches from the same evidence, and one late beat must never be death.
+    # 100 s with a 60 s interval = 1.67 intervals: one beat missed, a live-but-stalled loop looks exactly like it.
     beats_missed = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
                     _beat("2026-12-12T18:01:40-05:00", interval=60.0)]
     _, missed = report_out(beats_missed, tmp_path, capsys)
     assert missed["window"]["gaps"][0]["gap_s"] == 100.0
-    assert missed["window"]["gaps"][0]["label"] == "downtime", missed["window"]["gaps"]
+    assert missed["window"]["gaps"][0]["label"] == "missed_beats", missed["window"]["gaps"]
 
-    # main branch, the same 100 s beatless gap -> downtime as well
     rows = [_row(at="2026-12-12T18:00:00-05:00"), _beat("2026-12-12T17:50:00-05:00", interval=60.0),
             _row(at="2026-12-12T18:01:40-05:00")]
     _, main = report_out(rows, tmp_path, capsys)
-    assert main["window"]["gaps"][0]["label"] == "downtime", main["window"]["gaps"]
+    assert main["window"]["gaps"][0]["label"] == "missed_beats", main["window"]["gaps"]
+
+    # 150 s = 2.5 intervals: at least two beats missed -> DOWNTIME in both branches.
+    beats_dead = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+                  _beat("2026-12-12T18:02:30-05:00", interval=60.0)]
+    _, dead = report_out(beats_dead, tmp_path, capsys)
+    assert dead["window"]["gaps"][0]["label"] == "downtime", dead["window"]["gaps"]
+    rows_dead = [_row(at="2026-12-12T18:00:00-05:00"), _beat("2026-12-12T17:50:00-05:00", interval=60.0),
+                 _row(at="2026-12-12T18:02:30-05:00")]
+    _, main_dead = report_out(rows_dead, tmp_path, capsys)
+    assert main_dead["window"]["gaps"][0]["label"] == "downtime", main_dead["window"]["gaps"]
 
 
 def test_heartbeat_is_owed_even_during_a_capture():
@@ -357,3 +372,41 @@ def test_heartbeat_is_owed_even_during_a_capture():
     import inspect
     params = list(inspect.signature(pw.heartbeat_due).parameters)
     assert params == ["now", "last_heartbeat", "interval"], params
+
+
+def test_beats_written_later_cannot_testify_about_an_earlier_gap(tmp_path, capsys):
+    """Item 377's found defect: the live log's first 22 gaps predate the first heartbeat row, yet every one was
+    labelled downtime/missed_beats - 100% of the reported downtime sat in that pre-beat window."""
+    rows = [_row(at="2026-12-12T17:20:00-05:00"),
+            _row(at="2026-12-12T17:30:00-05:00"),      # 600 s, no beat yet anywhere
+            _beat("2026-12-12T18:45:00-05:00", interval=60.0),   # beats start LATER
+            _row(at="2026-12-12T18:50:00-05:00")]
+    _, out = report_out(rows, tmp_path, capsys)
+    first = out["window"]["gaps"][0]
+    assert first["gap_s"] == 600.0
+    assert first["label"] == "unknown_no_heartbeats", first
+    assert out["window"]["downtime_s"] == 0.0
+    assert out["window"]["missed_beats_s"] == 0.0
+    # Both gaps begin before the first heartbeat (17:20->17:30 and 17:30->18:50), so both are unattributable -
+    # even the second one, whose only beat (18:45) is inside it but comes after the gap began.
+    assert out["window"]["unattributed_s"] == 600.0 + 4800.0
+    assert out["window"]["quiet_gap_s"] == 0.0
+    assert {g["label"] for g in out["window"]["gaps"]} == {"unknown_no_heartbeats"}
+
+
+def test_quiet_is_not_the_remainder_after_only_downtime(tmp_path, capsys):
+    """Item 377 round 2: quiet_gap_s subtracted only downtime, so a missed-beat gap was counted as quiet
+    observation on the quiet-day path. quiet must exclude BOTH failing bands."""
+    beats = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+             _beat("2026-12-12T18:02:30-05:00", interval=60.0)]     # 150 s: one dead band? no - downtime
+    _, out = report_out(beats, tmp_path, capsys)
+    w = out["window"]
+    assert w["downtime_s"] == 150.0
+    assert w["quiet_gap_s"] == 0.0, w
+
+    beats_late = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+                  _beat("2026-12-12T18:01:40-05:00", interval=60.0)]  # 100 s: missed_beats, not quiet
+    _, out2 = report_out(beats_late, tmp_path, capsys)
+    w2 = out2["window"]
+    assert w2["missed_beats_s"] == 100.0, w2
+    assert w2["quiet_gap_s"] == 0.0, w2
