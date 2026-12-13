@@ -16138,7 +16138,7 @@ t
        exercise a measured human reply (items 429/417)."
    Suites: system python3 469 passed; .venv 461 passed, 2 skipped; tests/test_lane_proof.py 10 passed.
 
-431. [ ] THE DETECTOR ACCEPTS A BLEED AS A HUMAN REPLY, AND THE END-TO-END PROOF IS WHAT CAUGHT IT
+431. [x] THE DETECTOR ACCEPTS A BLEED AS A HUMAN REPLY, AND THE END-TO-END PROOF IS WHAT CAUGHT IT
    WHY THIS IS NEXT, with the exact rows: while proving item 430 on an empty room, two runs were classified
    reply_measured and became usable replies:
        2026-12-13T13:10:32-05:00  reply start 3.34s, duration 1.18s, rms 0.0053, peak 0.0400
@@ -16158,3 +16158,85 @@ t
    REFUTE CONDITION. If a quiet human voice can legitimately be that soft (a whisper near the mic), the item must state how
        a whisper is distinguished from bleed instead of simply raising the floor until the false rows disappear - a floor
        that excludes real speech is the same defect in the other direction.
+   DONE 2026-12-13 AS A MEASURED NEGATIVE RESULT. (a) was measured; (b) and (c) were NOT achieved, and the refute condition
+   is what stopped them. Both candidate discriminators were tested on the real captures and NEITHER separates a bleed from
+   the lane's only human-reply candidate:
+     LEVEL (reply rms / the prompt's own bleed rms in the same capture):
+        known-good clips themselves   peak 0.7506 rms 0.0888  and  peak 0.9532 rms 0.0980
+        every capture-level segment   peak 0.007-0.074, rms 0.0016-0.0133   <- a constant floor has a 0.7 dB gap to fit in
+        the two FALSE rows            0.079 and 0.018
+        rows a human already retracted 0.06 and 0.22
+        rows ever judged speech-like  1.01-3.10
+        the lane's ONLY HUMAN_REPLY candidate (10:44:56)  0.551   <- overlaps the false rows
+     WAVEFORM CORRELATION (bleed is a delayed copy of the prompt, so it should correlate; a voice should not):
+        false rows 0.052 and 0.106 | HUMAN_REPLY candidate 0.111 | speech-like rows up to 0.178   <- same band, no gap
+   CONCLUSION, stated as the refute branch demands: with this instrumentation a bleed and a soft or distant human voice are
+   not distinguishable from audio features alone - the one row the lane calls a human reply is measurement-wise the same
+   signal as the two rows proven to have nobody in the room. A level floor (ratio < 1.0) was implemented and WITHDRAWN
+   because it bucketed 0.551 with 0.079; a correlation gate would be withdrawn for the same reason. Raising the word-check
+   bar was also checked: requiring >=2 words and >=0.45 s excludes 13:10:32 ("You") and 13:11:23 (0.34 s) but ALSO excludes
+   10:44:56 (words not recognised) - the same defect in the other direction.
+   WHAT SHIPPED INSTEAD: every candidate records bleed_rms, candidate_rms, bleed_ratio, bleed_end_s and bleed_veto=false
+   with the 0.551 note, so the next agent has the measurement and cannot re-add the floor by accident; the dead
+   BLEED_RATIO_MIN constant was removed rather than left as an affordance. NO audio-feature rule can fix this defect.
+   Review: openai/gpt-5.6-luna FAIL - correct on the substance: "clause (c) was not achieved: the two false rows are excluded
+   from usable only by RENDER_OR_RIG annotations, not by this rule", and it flagged the unused constant (now removed). The
+   item is closed as a negative result, not as a fix.
+   Suites: system python3 471 passed; .venv 463 passed, 2 skipped.
+
+432. [x] ACCEPTANCE NEEDS A PRESENCE SIGNAL THAT IS INDEPENDENT OF THE AUDIO, BECAUSE AUDIO FEATURES CANNOT SUPPLY IT
+   WHY, from item 431's measurements: level, waveform correlation and the word-check bar all fail to separate a bleed from
+   a soft human voice on this mic. The defect is not that the threshold is wrong - it is that the acceptance decision is
+   made from the SAME audio that the bleed contaminates. No amount of re-tuning within that signal can fix it.
+   WHAT "DONE" MEANS.
+     (a) An independent presence signal is chosen and justified against alternatives, at least: (i) an explicit operator
+         confirmation at the moment of a candidate ("did you speak? yes/no"), (ii) a second microphone or a proximity
+         measure that a room bleed cannot reach, (iii) requiring the reply to arrive while the prompt is NOT playing and a
+         measured quiet gap exists between playback end and reply start (test this one against the 15 existing rows first:
+         if the false rows also show a quiet gap, it is not a presence signal).
+     (b) The chosen signal is recorded on every accepted reply row, so a reader can see WHY the row was accepted.
+     (c) Proven on the two known-false rows: they are still rejected; and proven that a soft real reply would be ACCEPTED
+         by the signal (not merely "not rejected") - the difference between the two is the whole point of item 431.
+   REFUTE CONDITION. If the chosen signal cannot be exercised without a human (option i needs a person to answer, option ii
+       needs hardware), the item must ship the mechanism and state that its acceptance path is unproven until item 417's
+       human run - it must not claim the defect is fixed on a fixture.
+   DONE 2026-12-13. Review: openai/gpt-5.6-luna PASS (/tmp/chatterbox-432-receipt.json).
+   (a) OPTION (iii) WAS ELIMINATED BY MEASUREMENT, not by preference: a post-playback quiet gap does not indicate a person.
+       Across all 15 rows with a reply block the gap/reply rms ratio is 0.19-0.63, and the two provably empty-room rows
+       (0.22, 0.46) sit INSIDE the range of the lane's only human-reply candidate (0.19). Option (ii) needs hardware that
+       does not exist here. Option (i) was chosen.
+   (b) SHIPPED: scripts/confirm_reply.py records {"presence_signal":"operator_confirmation","at","spoke","by","reason",
+       "ts"} and REFUSES a timestamp that names no row (exit 1, "no row at ..."), so a confirmation cannot float free or be
+       reused on another row. play_watcher's usable rule now additionally requires `at in confirmed_ats`; unconfirmed
+       attributed replies are listed in awaiting_presence_confirmation and denials in denied_by_the_operator. listen_once.sh
+       asks "did you actually speak during that reply window? [y/N]" on a TTY and records the answer against that row; with
+       no TTY it prints the exact command instead of silently accepting.
+   (c) PROVEN ALL FOUR WAYS on a scratch log (the live log was never edited):
+         no record    -> usable 0 | awaiting ['2026-12-13T13:10:32-05:00']
+         --spoke yes  -> usable 1  (a SOFT reply at rms 0.0053, bleed ratio 0.079 is ACCEPTED - the signal accepts, it does
+                                  not merely fail to reject, which is the difference item 431 turned on)
+         --spoke no   -> usable 0 | denied ['2026-12-13T13:10:32-05:00']
+         live log     -> usable 0 | no presence records | live rows untouched
+   Three older tests that assumed attribution alone made a reply usable were updated to assert usable 0 BEFORE confirmation
+       and 1 after, with the row named in awaiting - not weakened to fit.
+   REFUTE CONDITION HONOURED: the mechanism ships; the ACCEPTANCE path is UNPROVEN until item 417's human run, and nothing
+       here claims otherwise. Known limitation, recorded by the reviewer: the confirmation is manual and can be mistaken -
+       it supplies presence evidence, not automatic speech verification.
+   Suites: system python3 475 passed; .venv 467 passed, 2 skipped.
+
+433. [ ] THE ONLY THING LEFT BETWEEN THIS LANE AND A USABLE REPLY IS ONE HUMAN RUN - MAKE IT A SINGLE COMMAND AND RECORD WHAT IT PROVES
+   STATE OF THE LANE, plainly: everything measurable now works. The entry command runs and reports an outcome; a session
+   ends only on a counted stream; the prompt clip is stored; the readout publishes four buckets; test traffic and
+   non-human rows are excluded; one command proves the no-speaker path end to end; and since item 432 a reply is usable
+   only when a person confirms they spoke. What has NEVER happened is a measured human reply: usable is 0 on real
+   evidence, and every "reply" this lane ever printed was retracted, annotated, or refused.
+   WHAT "DONE" MEANS.
+     (a) ONE command the operator runs, no flags, no reading of this file required, that: checks the window is clean, asks
+         the operator to speak one line when the prompt plays, runs the entry, and then PRINTS what happened in the lane's
+         own vocabulary (measured reply / no audible speech / rig failure / busy) plus the presence question from 432.
+     (b) The command states BEFORE it runs what would count as proof and what would not - in particular that a reply is
+         only usable with the operator's confirmation, and that a session with playbacks_in_session > 1 cannot count.
+     (c) A receipt is written either way, and the run is then annotatable with one command, so a real reply becomes corpus
+         material without hand-editing the log.
+   REFUTE CONDITION. If the operator runs it and nothing is measured, the item must report the measured reason (which
+       bucket, which ended_by, what the span was) rather than declaring the lane broken or asking for a re-run.

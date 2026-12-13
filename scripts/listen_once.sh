@@ -129,6 +129,24 @@ if row_at:
         rec.write_text(q.stdout + "\n--- stderr ---\n" + q.stderr)
         print(f"  receipt : {rec} (the chain receipt DISAGREES with this outcome - read it before trusting the word)")
 print(f"  turn    : {turn}")
+
+# Item 432: the presence signal. No audio feature separates a bleed from a soft human voice on this mic, so a measured
+# reply is usable only when the person says they spoke. Asked only for a measured reply, only on a terminal, and the
+# answer is recorded against THIS row - a decline is written as a denial so the evidence survives either way.
+if word == "PASS" and sys.stdin.isatty():
+    try:
+        ans = input("  did you actually speak during that reply window? [y/N] ").strip().lower()
+    except EOFError:
+        ans = ""
+    spoke = "yes" if ans.startswith("y") else "no"
+    c = subprocess.run([sys.executable, str(scripts_dir / "confirm_reply.py"), "--at", row_at,
+                        "--spoke", spoke, "--reason", "answered by the operator at the entry command"],
+                       capture_output=True, text=True)
+    print(f"  presence: {spoke} - {'recorded' if c.returncode == 0 else 'REFUSED: ' + (c.stderr or '').strip()[:120]}")
+elif word == "PASS":
+    print("  presence: NOT RECORDED (no terminal to ask on) - this reply is not usable until "
+          f"`scripts/confirm_reply.py --at {row_at} --spoke yes` is run")
+
 sys.exit(0 if word == "PASS" else (1 if word == "UNMEASURED" else (6 if word == "RIG_FAILURE" else 8)))
 PY
 exit $?

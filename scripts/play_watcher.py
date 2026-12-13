@@ -292,20 +292,72 @@ def word_check(wav_path: str, start_s: float, dur_s: float, model: str = "base.e
             "words": words, "rc": rc, "elapsed_s": round(time.time() - t0, 1)}
 
 
+# Item 431, MEASURED: the two false rows the item-430 proof caught had reply levels of 0.0053 and 0.0021 rms while the
+# prompt's own bleed in the same capture measured 0.0581 and 0.0532 - a reply/bleed ratio of 0.09 and 0.04. Every row this
+# lane ever judged speech-like sits at 1.01-3.10, and the two rows a human had already retracted by hand sit at 0.06 and
+# 0.22. So the separating quantity is not an absolute level (known-good speech in a capture is far quieter than the clips:
+# clips 0.75-0.95 peak, capture segments <= 0.074) but whether the candidate is louder than the prompt's own bleed.
+# NOTE: there is deliberately no BLEED_RATIO_MIN constant. One existed while the veto was being tried; keeping an unused
+# threshold in the module would invite the next agent to re-arm it. The withdrawal and its numbers are documented below.
+
+
+def _seg_rms(wav_path: str, start_s: float, dur_s: float) -> float | None:
+    """rms of one segment, or None when it cannot be read (never silently 0)."""
+    try:
+        import array as _arr
+        with wave.open(str(wav_path), "rb") as w:
+            sr = w.getframerate()
+            a = max(0, int(start_s * sr))
+            n = max(1, int(dur_s * sr))
+            w.setpos(min(a, w.getnframes()))
+            frames = w.readframes(n)
+        x = _arr.array("h")
+        x.frombytes(frames[: len(frames) - (len(frames) % 2)])
+        if not x:
+            return None
+        return (sum(v * v for v in x) / len(x)) ** 0.5 / 32768.0
+    except Exception:
+        return None
+
+
 def classify_candidate(reaction_present: bool, wav_path: str | None, reply: dict | None,
-                       word_check_enabled: bool = True) -> tuple[str | None, dict]:
+                       word_check_enabled: bool = True,
+                       bleed_end_s: float | None = None) -> tuple[str | None, dict]:
     """Decide whether an energy candidate is really a reply. Returns (downgraded_class_or_None, word_check record).
 
     The word check may only DOWNGRADE when the segment ALSO lacks speech-like periodicity: a quiet human reply that
     the recogniser misses still has a voice's autocorrelation structure, and silencing real people is the one failure
     this lane cannot afford.
     """
-    if not reaction_present or not wav_path or not reply or not word_check_enabled:
+    if not reaction_present or not wav_path or not reply:
         return None, {}
     start, dur = reply.get("start_s"), reply.get("duration_s")
     if start is None or dur is None:
         return None, {}
+    # Item 431: MEASURE the candidate against the prompt's own bleed and RECORD it. There is deliberately NO veto here.
+    # A ratio < 1.0 veto was implemented and then withdrawn because it failed the item's own refute condition: applied to
+    # the existing log it bucketed the lane's ONLY human-reply candidate (2026-12-13T10:44:56, annotated HUMAN_REPLY,
+    # ratio 0.551) together with the two false rows the item-430 proof caught (0.079 and 0.018). A soft or distant voice
+    # is quieter than a loud prompt's bleed, so no level rule can separate them yet; a floor that excludes real speech is
+    # the same defect in the other direction. Until one measured real reply exists to place the boundary, the ratio is a
+    # recorded fact (it travels on the row) and nothing is rejected by it.
+    bleed_facts: dict = {}
+    if bleed_end_s is not None:
+        bleed = _seg_rms(wav_path, 0.0, float(bleed_end_s))
+        cand = _seg_rms(wav_path, float(start), float(start) + float(dur))
+        if bleed and cand and bleed > 0:
+            ratio = round(cand / bleed, 3)
+            bleed_facts = {"bleed_rms": round(bleed, 5), "candidate_rms": round(cand, 5),
+                           "bleed_ratio": ratio, "bleed_end_s": round(float(bleed_end_s), 3),
+                           "bleed_veto": False,
+                           "bleed_note": ("recorded, not enforced: a <1.0 ratio also describes a soft real voice "
+                                          "(the lane's only HUMAN_REPLY candidate measures 0.551)")}
+    if not word_check_enabled:
+        # the bleed measurement stands on its own: it must not disappear just because the recogniser is switched off
+        return None, bleed_facts
     wc = word_check(wav_path, float(start), float(dur))
+    if bleed_facts:
+        wc.update(bleed_facts)
     periodic = periodic_fraction(wav_path, float(start), float(dur))
     bands = speech_band_share(wav_path, float(start), float(dur))
     wc["periodic_fraction"] = None if periodic is None else round(periodic, 3)
@@ -320,6 +372,13 @@ def classify_candidate(reaction_present: bool, wav_path: str | None, reply: dict
         wc["decided_by"] = "speech_band_over_recogniser"
         return None, wc
     wc["decided_by"] = "word_check" if wc["verdict"] == "SPEECH" else "unavailable"
+    if bleed_end_s is not None:
+        bleed = _seg_rms(wav_path, 0.0, float(bleed_end_s))
+        cand = _seg_rms(wav_path, float(start), float(start) + float(dur))
+        if bleed and cand and bleed > 0:
+            wc["bleed_rms"] = round(bleed, 5)
+            wc["candidate_rms"] = round(cand, 5)
+            wc["bleed_ratio"] = round(cand / bleed, 3)
     return None, wc
 
 
@@ -583,7 +642,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         # Item 405: an energy candidate must survive a word check before it is called a reply.
         downgraded, word_check_record = classify_candidate(
             bool(result["reaction_present"]), str(cap.path), result.get("reply"),
-            word_check_enabled=not os.environ.get("CHATTERBOX_NO_WORD_CHECK"))
+            word_check_enabled=not os.environ.get("CHATTERBOX_NO_WORD_CHECK"), bleed_end_s=end_s)
         if word_check_record:
             record["word_check"] = word_check_record
         if downgraded:
@@ -1162,11 +1221,31 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     unknown_ats = {str(r.get("annotates_at")) for r in annotation_rows
                    if str(r.get("verdict") or "").upper() in ("UNKNOWN", "RENDER_OR_RIG") and r.get("annotates_at")}
 
+    # Item 432: the presence signal. No audio feature separates a bleed from a soft human voice on this mic (item 431
+    # measured level, correlation and post-playback gap: all overlap), so a row is usable only when a human recorded that
+    # they spoke during it. Fail-closed: no presence record means NOT usable, and a `spoke: no` is kept as a denial.
+    presence_file = pathlib.Path(os.environ.get("CHATTERBOX_PRESENCE") or log_path.parent / "presence.jsonl")
+    presence_rows: list[dict] = []
+    if presence_file.exists():
+        for line in presence_file.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                presence_rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue      # a half-written trailing line is not a confirmation
+    confirmed_ats = {str(r.get("at")) for r in presence_rows
+                     if str(r.get("spoke") or "").lower() in ("yes", "true") and r.get("at")}
+    denied_ats = {str(r.get("at")) for r in presence_rows
+                  if str(r.get("spoke") or "").lower() in ("no", "false") and r.get("at")}
+
     def _usable(r: dict) -> bool:
         at = str(r.get("at"))
         return (r.get("reply_classification") == "reply_measured"
                 and bool(_turn_of(r)) and _positioned(r)
-                and at not in test_traffic_ats and at not in unknown_ats)
+                and at not in test_traffic_ats and at not in unknown_ats
+                and at in confirmed_ats)     # item 432: a person must have said they spoke
 
     usable = sum(1 for r in rows if _usable(r))
     excluded_test = sum(1 for r in rows if r.get("reply_classification") == "reply_measured"
@@ -1183,6 +1262,23 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         "excluded_as_unknown": excluded_unknown,
         "classified_reply_rows": reply_measured,
         "rows_without_provenance": unattributed,
+        # Item 432: the presence signal and what it is holding back.
+        "presence_signal": {
+            "kind": "operator_confirmation",
+            "file": str(presence_file),
+            "records": len(presence_rows),
+            "confirmed": len(confirmed_ats),
+            "denied": len(denied_ats),
+            "why": ("no audio feature separates a bleed from a soft human voice on this mic; acceptance needs a signal "
+                    "the audio cannot supply"),
+        },
+        "awaiting_presence_confirmation": [
+            str(r.get("at")) for r in rows
+            if r.get("reply_classification") == "reply_measured" and bool(_turn_of(r)) and _positioned(r)
+            and str(r.get("at")) not in test_traffic_ats and str(r.get("at")) not in unknown_ats
+            and str(r.get("at")) not in confirmed_ats and str(r.get("at")) not in denied_ats
+        ],
+        "denied_by_the_operator": sorted(denied_ats),
         # Item 408 (review finding): the statement must describe the rule the code ACTUALLY applies. It used to say
         # "no row yet carries both a turn_id and a measured clock" even when the count was nonzero, which described a
         # rule that had been replaced - a stale sentence is the same defect as a stale number.

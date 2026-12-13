@@ -622,6 +622,11 @@ def test_usable_excludes_test_traffic_and_unknown_annotations(tmp_path):
     ]
     log = tmp_path / "hole.jsonl"
     log.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    # Item 432: usable now requires the presence signal, so the rows this test expects to be usable are confirmed by the
+    # operator; the test_traffic and UNKNOWN rows stay unconfirmed and must remain excluded on BOTH grounds.
+    (tmp_path / "presence.jsonl").write_text("".join(json.dumps(
+        {"presence_signal": "operator_confirmation", "at": a, "spoke": "yes", "by": "graham", "ts": "2026-12-13T18:00:00Z"}) + "\n"
+        for a in ("2026-12-13T13:00:00-05:00", "2026-12-13T13:02:00-05:00")))
 
     rc = play_watcher.report(log)
     assert rc == 0

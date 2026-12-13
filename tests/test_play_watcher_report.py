@@ -246,7 +246,15 @@ def test_an_attributed_reply_needs_a_turn_and_a_playback_position_not_a_marker_c
     rows = [_row(reply_classification="reply_measured", reaction_present=True,
                  turn_id="turn-abc", clock_measured=False, playback_end_s=2.6, gap_s=1.4)]
     _, out = report_out(rows, tmp_path, capsys)
-    assert out["human_replies"]["attributed_to_a_known_playback"] == 1
+    # Item 432: attribution alone is no longer usable - the person must confirm they spoke, because no audio feature
+    # separates a bleed from a soft voice on this mic. Attribution is still what makes the row a CANDIDATE.
+    assert out["human_replies"]["attributed_to_a_known_playback"] == 0, out["human_replies"]
+    assert out["human_replies"]["awaiting_presence_confirmation"] == ["2026-12-12T18:00:00-05:00"]
+    (tmp_path / "presence.jsonl").write_text(json.dumps(
+        {"presence_signal": "operator_confirmation", "at": "2026-12-12T18:00:00-05:00", "spoke": "yes",
+         "by": "graham", "ts": "2026-12-12T23:05:00Z"}) + "\n")
+    _, out = report_out(rows, tmp_path, capsys)
+    assert out["human_replies"]["attributed_to_a_known_playback"] == 1, out["human_replies"]
     assert out["human_replies"]["corpus_eligible"] == 1
     # and the clock basis is not quietly upgraded by attribution
     assert "capture-relative" in out["human_replies"]["clock_basis"]
@@ -704,3 +712,40 @@ def test_the_bound_test_hook_has_one_meaning_per_value():
     assert w.forced_unresolved_scope(None) == "none"
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
     assert "the only values" in src          # an unusable value is announced, not guessed
+
+
+def test_the_bleed_ratio_is_recorded_but_never_vetoes(tmp_path):
+    """Item 431, and its refute condition. The bleed-ratio rule was implemented as a veto (candidate quieter than the
+    prompt's own bleed => not a voice) and then WITHDRAWN: applied to the real log it bucketed the lane's ONLY human-reply
+    candidate (2026-12-13T10:44:56, annotated HUMAN_REPLY, ratio 0.551) with the two false rows (0.079, 0.018). A soft or
+    distant voice is quieter than a loud prompt's bleed, so the measurement is recorded and nothing is rejected by it."""
+    import sys, array, wave
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher as w
+
+    # a capture whose first 2 s is loud "bleed" and whose candidate segment is much quieter
+    p = tmp_path / "cap.wav"
+    sr = 16000
+    loud = [8000, -8000] * sr          # 1 s at ~0.24 amplitude
+    quiet = [400, -400] * sr
+    with wave.open(str(p), "wb") as fh:
+        fh.setnchannels(1); fh.setsampwidth(2); fh.setframerate(sr)
+        fh.writeframes(array.array("h", loud + quiet).tobytes())
+
+    reply = {"start_s": 1.0, "duration_s": 0.5}
+    cls, wc = w.classify_candidate(True, str(p), reply, word_check_enabled=False, bleed_end_s=1.0)
+    # recorded...
+    assert wc.get("bleed_ratio") is not None, wc
+    assert wc["bleed_ratio"] < 1.0, wc
+    assert wc.get("bleed_veto") is False, wc
+    # ...and NOT used to reject
+    assert cls is None, (cls, wc)
+    assert "bleed_note" in wc and "soft real voice" in wc["bleed_note"]
+
+
+def test_the_withdrawn_veto_is_documented_with_the_number_that_killed_it():
+    """The reason must live in the code, not only in a ledger: the next agent will otherwise re-add the same floor."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "0.551" in src, "the measurement that made the veto unusable must be quoted"
+    assert "refute condition" in src.lower()
+    assert "no veto" in src.lower()

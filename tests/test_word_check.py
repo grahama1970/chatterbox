@@ -154,6 +154,8 @@ def test_a_reply_with_no_turn_is_not_corpus_material(tmp_path):
 
 
 def test_naming_the_turn_makes_it_attributable(tmp_path):
+    """Item 408 + item 432: a turn id plus a playback position makes a reply ATTRIBUTED; only the operator's own
+    confirmation makes it USABLE, because no audio feature can tell a bleed from a soft voice on this mic."""
     import json, subprocess
     log = tmp_path / "log.jsonl"
     log.write_text(json.dumps({"at": "2026-12-13T11:00:00-05:00", "attempt": 1, "playbacks_in_session": 1,
@@ -165,8 +167,16 @@ def test_naming_the_turn_makes_it_attributable(tmp_path):
                        capture_output=True, text=True)
     assert q.returncode == 0, q.stderr
     h = _report(log)["human_replies"]
-    assert h["attributed_to_a_known_playback"] == 1
+    # Item 432: attribution is no longer sufficient - the row is attributed but AWAITING the presence signal.
     assert h["rows_without_provenance"] == 0
+    assert h["attributed_to_a_known_playback"] == 0, h
+    assert h["awaiting_presence_confirmation"] == ["2026-12-13T11:00:00-05:00"]
+    # the operator says they spoke: now it is usable
+    (tmp_path / "presence.jsonl").write_text(json.dumps(
+        {"presence_signal": "operator_confirmation", "at": "2026-12-13T11:00:00-05:00", "spoke": "yes",
+         "by": "graham", "reason": "I said it", "ts": "2026-12-13T16:05:00Z"}) + "\n")
+    h = _report(log)["human_replies"]
+    assert h["attributed_to_a_known_playback"] == 1, h
     assert h["corpus_eligible"] == 1
 
 
