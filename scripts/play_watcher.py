@@ -481,7 +481,15 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
         for a, b in zip(usable, usable[1:]):
             gap_s = (b - a).total_seconds()
             inside = [t for t in hb_stamps if a < t < b]
-            interval = hb_interval or HEARTBEAT_S
+            # The interval in force WHEN THIS GAP HAPPENED, not today's: a log whose beats were written at 300 s
+            # and later at 60 s must not judge the older gaps by the newer bar - doing so labelled a beat-covered
+            # 1194 s gap as downtime (measured 2026-12-13). The latest beat at or before the gap end carries it.
+            era_beat = max((r for r in heartbeats if (_parse(r.get("at")) or b) <= b),
+                           key=lambda r: str(r.get("at")), default=None)
+            try:
+                interval = float((era_beat or {}).get("heartbeat_s")) or hb_interval or HEARTBEAT_S
+            except Exception:
+                interval = hb_interval or HEARTBEAT_S
             # Beats that were written LATER cannot testify about a gap that happened before the first one.
             # Measured 2026-12-12: every one of the 22 gaps before the first heartbeat row (17:20 -> 18:45,
             # a pre-heartbeat era) was labelled downtime/missed_beats using beats that did not exist yet -
@@ -493,6 +501,10 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             points = [a, *inside, b]
             deltas = [(y - x).total_seconds() for x, y in zip(points, points[1:])]
             biggest_inside = max(deltas) if deltas else gap_s
+            # Item 379: a whole gap carries one label, but only the UNCOVERED stretches were not observed. The
+            # 18:45->19:05 gap is labelled downtime while its beats cover all but the first 671 s (the unit stop);
+            # it used to report all 1194 s. The covered remainder is observation, so it counts as quiet.
+            uncovered_s = sum(d for d in deltas if d > interval * BEAT_LATE_S)
             if inside and biggest_inside <= interval * BEAT_LATE_S:
                 label = "quiet"
             elif not beats_before:
@@ -514,12 +526,17 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
                 label = "indistinguishable"
             detail.append({"from": a.isoformat(), "to": b.isoformat(),
                            "gap_s": round(gap_s, 1), "label": label,
+                           "uncovered_s": round(0.0 if label == "quiet" else
+                                               (uncovered_s if label in ("downtime", "missed_beats")
+                                                else gap_s), 1),
                            "heartbeats_inside": len(inside)})
-        downtime_s = sum(d["gap_s"] for d in detail if d["label"] == "downtime")
-        unknown_s = sum(d["gap_s"] for d in detail if d["label"] == "unknown_no_heartbeats")
-        quiet_gaps = sum(d["gap_s"] for d in detail if d["label"] == "quiet")
-        unclear_s = sum(d["gap_s"] for d in detail if d["label"] == "indistinguishable")
-        late_s = sum(d["gap_s"] for d in detail if d["label"] == "missed_beats")
+        downtime_s = sum(d["uncovered_s"] for d in detail if d["label"] == "downtime")
+        unknown_s = sum(d["uncovered_s"] for d in detail if d["label"] == "unknown_no_heartbeats")
+        # quiet = gaps labelled quiet + the COVERED remainder of mixed gaps: beats did witness that time.
+        quiet_gaps = sum(d["gap_s"] for d in detail if d["label"] == "quiet") + sum(
+            d["gap_s"] - d["uncovered_s"] for d in detail if d["label"] in ("downtime", "missed_beats"))
+        unclear_s = sum(d["uncovered_s"] for d in detail if d["label"] == "indistinguishable")
+        late_s = sum(d["uncovered_s"] for d in detail if d["label"] == "missed_beats")
         biggest = max((d["gap_s"] for d in detail), default=0.0)
         # A short unbeat gap does not condemn the window - it is simply not proof of liveness - but it is
         # reported (indistinguishable_s) so a reader can see how much of the span rests on assumption.

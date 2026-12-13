@@ -14225,7 +14225,7 @@ t
        command recorded with the --since scope. Job update confirmed by the scheduler ("Updated cron job"), whose
        stored prompt now names day_readout.py and the receipt path.
 
-379. [ ] A GAP'S LABEL MUST NOT OVER-COUNT ITS UNCOVERED SECONDS
+379. [x] A GAP'S LABEL MUST NOT OVER-COUNT ITS UNCOVERED SECONDS
    WHY THIS IS NEXT, with the measurement that raised it. Running 378's command surfaced a gap from
    18:45:26 -> 19:05:20 labelled downtime whose beats cover all but its first 671 s (the unit stop I forced in
    item 375). The label is per-gap and the window sums WHOLE gaps, so downtime_s reported 1194 s for a stretch where
@@ -14240,6 +14240,34 @@ t
    REFUTE CONDITION. If splitting a gap into covered/uncovered pieces makes a gap appear in two bands at once (and so
    counts twice in the window), the split must be dropped and the whole-gap label kept with an explicit "label covers
    the whole gap" note - a double count is worse than a coarse number.
+   DONE 2026-12-13, landed with this entry. Reviewer: deepseek PASS (/tmp/chatterbox-379-receipt.json, verdict
+   captured).
+   (a) For a gap labelled downtime or missed_beats the window now sums the UNCOVERED stretches (each inter-beat
+       stretch beyond 1.2 x the era's interval) instead of the whole gap; the covered remainder counts as quiet,
+       because beats did witness it. indistinguish:unknown gaps report their whole length - nothing covered them.
+   (b) The gap detail carries both numbers, so a reader can see gap_s beside uncovered_s rather than recomputing.
+   (c) Proven on the live log, and the measurement corrected my own estimate: the 18:45:26 -> 19:05:20 gap is
+       labelled downtime with gap_s 1194 s and uncovered_s 964 s (I had guessed ~671 s from the forced stop; the
+       uncovered stretches also include ordinary misses). Window: downtime 1194 -> 964 s, quiet 7785 -> 8015 s.
+       Bands sum exactly to the span (964 + 8015 + 0 + 18 + 0 = 8997 = span_s), so the refute condition holds -
+       no time counted twice, none lost.
+   The older test that pinned whole-gap seconds was updated to the uncovered semantics and now also asserts the
+   band sum equals the span. Lane suite: 344 passed.
+
+380. [ ] RECORD WHEN THE BEAT MECHANISM STARTED, INSTEAD OF INFERRING IT
+   WHY THIS IS NEXT. Item 377 had to infer the pre-beat boundary from "the first heartbeat row" - a fact no writer
+   states. That inference is why the day receipt needs --since with a hand-built timestamp, and it is why a log
+   whose first beat happens to be late would silently mark real observation as unattributed.
+   WHAT "DONE" MEANS.
+     (a) The watcher writes an explicit marker row when it starts (e.g. mechanism_started: true with the version and
+         the beat interval it will use), so the log states when liveness recording began rather than implying it.
+     (b) The report uses that marker for the pre-beat boundary; only when there is no marker does it fall back to
+         the first beat, and it says which of the two it used.
+     (c) Proven by restarting the unit, reading the new row from the log, and showing the report name the mechanism
+         start and attribute the pre-marker time as unattributed - with the fallback path still tested.
+   REFUTE CONDITION. If a marker row would be counted as a session or a beat by any rate or gap (it is neither), it
+   must be excluded by construction like heartbeats, and each consumer shown to ignore it - a marker that shifts a
+   denominator is worse than the inference it replaces.
 
 
 376. [x] MAKE THE DAY READOUT A RECEIPT, NOT A TERMINAL PASTE

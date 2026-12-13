@@ -252,8 +252,14 @@ def test_a_gap_with_no_heartbeat_is_called_downtime(tmp_path, capsys):
     gap = out["window"]["gaps"][0]      # gaps are built from non-beat rows: 18:00 -> 18:05
     assert gap["heartbeats_inside"] == 0, gap
     assert gap["label"] == "downtime", gap
-    # Both gaps are uncovered beyond the tolerance, so both are downtime: 300 s + 300 s.
-    assert out["window"]["downtime_s"] == 600.0, out["window"]
+    # Both gaps are downtime, but the seconds are the UNCOVERED stretches (item 379), not the whole gaps:
+    # downtime_s equals the sum of the gaps' uncovered_s, and every band still sums to the span.
+    w = out["window"]
+    assert w["downtime_s"] == sum(g["uncovered_s"] for g in w["gaps"] if g["label"] == "downtime"), w
+    assert w["downtime_s"] <= 600.0, w
+    total = (w["downtime_s"] + w["quiet_gap_s"] + w["missed_beats_s"]
+             + w["indistinguishable_s"] + w["unattributed_s"])
+    assert round(total, 1) == round(w["span_s"], 1), (total, w["span_s"])
     assert "DOWNTIME" in out["window"]["note"]
 
 
@@ -410,3 +416,27 @@ def test_quiet_is_not_the_remainder_after_only_downtime(tmp_path, capsys):
     w2 = out2["window"]
     assert w2["missed_beats_s"] == 100.0, w2
     assert w2["quiet_gap_s"] == 0.0, w2
+
+
+def test_a_mixed_gap_reports_only_its_uncovered_seconds(tmp_path, capsys):
+    """Item 379: one label per gap, but only the uncovered stretches were unobserved. The live 18:45->19:05 gap
+    reported 1194 s of downtime whose beats covered 230 s of it; the remainder is observation and counts as quiet."""
+    rows = [_beat("2026-12-12T18:00:00-05:00", interval=60.0),
+            _row(at="2026-12-12T18:01:00-05:00"),
+            _row(at="2026-12-12T18:21:00-05:00")]      # 1200 s gap: first 20 min unobserved
+    # beats covering the LAST 10 minutes of that gap, at the 60 s cadence
+    import datetime as dt
+    base = dt.datetime.fromisoformat("2026-12-12T18:11:00-05:00")
+    rows += [_beat((base + dt.timedelta(minutes=m)).isoformat(), interval=60.0) for m in range(10)]
+    _, out = report_out(rows, tmp_path, capsys)
+    gap = out["window"]["gaps"][0]
+    w = out["window"]
+    assert gap["label"] == "downtime", gap
+    assert gap["gap_s"] == 1200.0, gap
+    assert gap["uncovered_s"] < gap["gap_s"], gap          # the covered part is not claimed as downtime
+    assert gap["uncovered_s"] == w["downtime_s"], (gap, w["downtime_s"])
+    # the covered remainder lands in quiet, and every band sums to the span without double counting
+    assert w["quiet_gap_s"] == round(gap["gap_s"] - gap["uncovered_s"], 1) + 0.0, w
+    total = (w["downtime_s"] + w["quiet_gap_s"] + w["missed_beats_s"]
+             + w["indistinguishable_s"] + w["unattributed_s"])
+    assert round(total, 1) == round(w["span_s"], 1), (total, w["span_s"])
