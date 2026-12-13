@@ -667,3 +667,99 @@ def test_a_prompt_record_names_no_clip_it_could_not_verify(tmp_path):
     assert r.returncode != 0, r.stdout
     assert "does not exist" in (r.stdout + r.stderr)
     assert not (tmp_path / "l.jsonl").exists(), "no row may be written for a clip that does not exist"
+
+
+def test_prompt_clips_are_pruned_by_age_but_never_a_measured_prompt(tmp_path):
+    """Item 399: item 398 copies a ~115 KB prompt clip per run into a durable directory and nothing pruned them. The rule
+    is age-based, dry-run by default, and a clip named by a reply_measured row is never deleted - it is the evidence for
+    the lane's one success signal."""
+    import json, os, subprocess, time, wave
+    tool = Path(__file__).resolve().parents[1] / "scripts" / "prompt_retention.py"
+    prompts = tmp_path / "prompts"; prompts.mkdir()
+
+    def clip(name):
+        p = prompts / name
+        with wave.open(str(p), "w") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b"\x00\x01" * 2205)
+        return p
+
+    old_unused, old_used, young = clip("prompt-old-unused.wav"), clip("prompt-old-used.wav"), clip("prompt-young.wav")
+    for p in (old_unused, old_used):
+        t = time.time() - 10 * 86400
+        os.utime(p, (t, t))
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"at": "2026-12-12T18:02:00-05:00", "reply_classification": "drill_invoked", "attempt": None,
+         "render_used": str(old_used), "render_provenance": "synthesized locally", "render_line": "say this"},
+        {"at": "2026-12-12T18:03:00-05:00", "reply_classification": "reply_measured", "attempt": 1,
+         "render_used": str(old_used), "render_provenance": "synthesized locally", "render_line": "say this"},
+        {"at": "2026-12-12T18:09:00-05:00", "reply_classification": "drill_invoked", "attempt": None,
+         "render_used": str(old_unused), "render_provenance": "synthesized locally", "render_line": "old line"},
+    ]))
+
+    def run(*extra):
+        r = subprocess.run([sys.executable, str(tool), "--dir", str(prompts), "--log", str(log),
+                            "--older-than-days", "7", *extra], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout) if "--json" in extra else r.stdout
+
+    planned = run("--json")
+    assert [Path(i["path"]).name for i in planned["would_delete"]] == ["prompt-old-unused.wav"], planned
+    assert planned["scan"]["passes"] == 1, planned["scan"]           # one log pass, not one per file
+    assert old_unused.exists(), "a dry run must delete nothing"
+
+    done = run("--execute")
+    assert "deleted 1 clip" in done, done
+    assert not old_unused.exists(), "the old unused clip should be gone"
+    assert old_used.exists(), "a clip named by a reply_measured row must survive"
+    assert young.exists(), "a young clip must survive"
+    # and the surviving evidence still reads by text, even if the clip is cleaned later
+    measured = [json.loads(l) for l in log.read_text().splitlines() if "reply_measured" in l][0]
+    assert measured["render_line"] == "say this" and measured["render_provenance"]
+
+
+def test_retention_refuses_when_the_evidence_log_is_missing(tmp_path):
+    """Review B1 on item 399: an unreadable log used to return empty evidence sets, so every clip became a candidate and
+    --execute would delete the very evidence the rule protects. A missing source of truth must be fatal."""
+    import os, subprocess, time, wave
+    tool = Path(__file__).resolve().parents[1] / "scripts" / "prompt_retention.py"
+    prompts = tmp_path / "prompts"; prompts.mkdir()
+    clip = prompts / "prompt-old.wav"
+    with wave.open(str(clip), "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b"\x00\x01" * 2205)
+    t = time.time() - 10 * 86400
+    os.utime(clip, (t, t))
+
+    r = subprocess.run([sys.executable, str(tool), "--dir", str(prompts),
+                        "--log", str(tmp_path / "typo.jsonl"), "--older-than-days", "7", "--execute"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0, r.stdout
+    assert "cannot read the log" in (r.stdout + r.stderr), (r.stdout, r.stderr)
+    assert clip.exists(), "a missing log must never license a deletion"
+
+
+def test_retention_refuses_when_the_log_names_no_clip_at_all(tmp_path):
+    """The log exists but says nothing about prompts: that is absent evidence, not "nothing was measured"."""
+    import json, os, subprocess, time, wave
+    tool = Path(__file__).resolve().parents[1] / "scripts" / "prompt_retention.py"
+    prompts = tmp_path / "prompts"; prompts.mkdir()
+    clip = prompts / "prompt-old.wav"
+    with wave.open(str(clip), "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b"\x00\x01" * 2205)
+    t = time.time() - 10 * 86400
+    os.utime(clip, (t, t))
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"at": "2026-12-12T18:00:00-05:00", "heartbeat": True, "heartbeat_s": 60.0}) + "\n")
+
+    r = subprocess.run([sys.executable, str(tool), "--dir", str(prompts), "--log", str(log),
+                        "--older-than-days", "7", "--execute"], capture_output=True, text=True)
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    assert "cannot say which clips are evidence" in r.stderr, r.stderr
+    assert clip.exists()
+
+    # the override is explicit, and only then does it proceed
+    r2 = subprocess.run([sys.executable, str(tool), "--dir", str(prompts), "--log", str(log),
+                         "--older-than-days", "7", "--accept-no-evidence"], capture_output=True, text=True)
+    assert r2.returncode == 0, r2.stderr
+    assert "would delete 1 clip" in r2.stdout, r2.stdout
+    assert clip.exists(), "the override is still a dry run without --execute"

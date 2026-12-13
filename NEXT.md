@@ -14880,7 +14880,7 @@ t
    a missing render is REFUSED rather than recorded (rc != 0, no row written).
    Lane suite: 388 passed.
 
-399. [ ] PROMPT CLIPS MUST NOT ACCUMULATE FOREVER
+399. [x] PROMPT CLIPS MUST NOT ACCUMULATE FOREVER
    WHY THIS IS NEXT. Item 398 copies every synthesized prompt clip into outputs/prompts and makes the row point at it.
    Nothing prunes them: each drill run leaves a ~115 KB wav (measured tonight: 57,363 frames at 22,050 Hz, 114,770
    bytes), and the lane is run by hand repeatedly. Left alone this grows without anyone noticing, which is how the
@@ -14895,3 +14895,40 @@ t
    REFUTE CONDITION. If identifying "used by a measured reply" requires reading every row of a growing log for every
    file, the rule must state that cost and cache the answer - a pruning command that gets slower every run becomes the
    thing nobody runs, which is the same failure as no pruning at all.
+   DONE 2026-12-13. Reviewer: deepseek PASS on the re-review (/tmp/chatterbox-399-receipt.json, verdict captured); the
+   first review FAILED and the finding was the most serious of the night.
+   (a) scripts/prompt_retention.py states one rule - clips older than N days (default 7) are prunable, except any clip
+       named by a reply_measured row - and is dry-run unless --execute.
+   (b) A clip named as the prompt of a reply_measured row is never a candidate; proven on a synthetic tree where the
+       measured clip survived --execute while the unused old clip was removed.
+   (c) Proven on that tree: dry run listed exactly the unused 240 h clip and deleted nothing; --execute removed exactly
+       that one; the measured clip and the young clip survived; the measured row still carries render_line and
+       render_provenance after pruning.
+   THE FAIL I HAD TO FIX (independent review B1): scan_log() caught OSError and returned EMPTY evidence sets, so a
+   typo'd or rotated log path made every clip a candidate and --execute would have deleted exactly the evidence the
+   rule exists to protect. A missing source of truth is now fatal ("cannot read the log ... refusing to plan any
+   deletion"), and a readable log that names no prompt clip at all refuses with rc 3 unless --accept-no-evidence is
+   passed explicitly. Verified: missing log -> rc 1, clip still present; evidence-free log -> rc 3, clip still present;
+   with the flag it proceeds as a dry run only.
+   I also found that the flag was dead code on first writing - the refusal ignored it - and fixed that in the same turn.
+   Cost kept honest: one pass over the log (4 rows in 0.0001 s), per-file answers by set membership, and the scan is
+   printed so a future slowdown would be visible rather than silent.
+   Lane suite: 391 passed.
+
+400. [ ] PROVE THE CHAIN CAN MEASURE A REPLY AT ALL
+   WHY THIS IS NEXT, with the gap it closes. Every item tonight improved how the lane reports what it hears, but nothing
+   has ever shown the whole chain measuring a reply end to end: capture -> detector -> row -> classification ->
+   transcript -> WER. The one reply_measured row in the log is from an earlier session and is not attributed to a drill
+   run (the day receipt says attributed_to_a_known_playback 0). So if the chain were broken between capture and
+   classification, tonight's receipts would look exactly as they do now: 0 measured replies.
+   WHAT "DONE" MEANS.
+     (a) A rehearsal that needs NO human: a loopback source feeds the watcher a KNOWN reply (the synthesized line, or a
+         distinct clip), the prompt is played from the sink, and the run is judged by whether the detector reports a
+         voiced run after playback with a gap inside tolerance.
+     (b) The rehearsal's rows are LABELLED synthetic (their own reply_classification or a rehearsal flag) and are
+         excluded from every rate, so a synthetic success can never be read as a human reply.
+     (c) Proven by running it: the detector reports the rehearsal reply at the expected gap, the row is written and
+         labelled, the report's counts/rates do not change, and the day receipt still says 0 human replies.
+   REFUTE CONDITION. If a loopback reply is indistinguishable from the render's own decay (the ambiguity that makes
+   this lane hard), the rehearsal must report INCONCLUSIVE rather than success - a synthetic "measured reply" that the
+   detector only found because it was the render would teach the lane nothing and would be the worst possible evidence.
