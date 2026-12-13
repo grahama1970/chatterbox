@@ -15314,7 +15314,7 @@ t
    was missing the `unmeasurable_no_words` class item 405 introduced, so a live-log reconciliation failed the moment a
    real downgraded row existed.
 
-410. [ ] THE LANE HAS NO RUN THAT PROVES ITS OWN PIPELINE END TO END
+410. [x] THE LANE HAS NO RUN THAT PROVES ITS OWN PIPELINE END TO END
    WHY THIS IS NEXT. Every mechanism is now individually proven - capture, detector, word check, refusal levels, drill
    pre-flight, provenance, retraction, annotation, attribution, transcription, rehearsal - but there is no single
    artefact a reader can open that walks ONE reply from playback event to corpus decision with each gate's verdict
@@ -15333,3 +15333,44 @@ t
    REFUTE CONDITION. If the chain receipt disagrees with the day readout on any field about the same row, the receipt is
    wrong (there is one truth about a row, and the day readout is the older instrument): the disagreement must be reported
    as a defect, not resolved by preferring the newer file.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS on re-review (/tmp/chatterbox-410b-receipt.json, verdict
+   captured). The FIRST review said FAIL on one finding that was exactly right: my cross-check put the day readout's
+   numbers and the row's numbers side by side and never DECIDED anything, so a contradiction would have sat unnoticed
+   in JSON. A check whose failure changes nothing is decorative.
+   (a) `python3 scripts/chain_receipt.py --at <iso>` produces one receipt walking a row from playback (sink, end,
+       playbacks) through capture (path, seconds, clock basis, recorder loss), detector (classification, gap, reply
+       window, the bar and winning term from the row's own reason), word check (verdict, words, speech-band share, or
+       "this row predates the word check"), every correction that touches it, and the corpus decision with its reason.
+   (b) It reads the REAL log and the REAL captures on disk and states its proof boundary: measured_live vs
+       replayed_from_log vs unavailable, with the reason for each unavailable link.
+   (c) THE CROSS-CHECK NOW DECIDES: three contradictions that must be impossible if both instruments describe the same
+       log - an unattributed reply row cannot coexist with a readout that attributes all its replies; an attributed row
+       cannot coexist with one that attributes none; a retracted row cannot coexist with a readout reporting zero
+       retractions. On the live log, 2026-12-13T10:44:56 (the item-407 row) -> agrees True, rc 0; the retracted
+       10:55:06 row -> agrees True, rc 0. A fabricated readout claiming 1 reply / 1 attributed against that unattributed
+       row -> agrees False with the contradiction named, rc 4, and "DISAGREEMENT ... treat this receipt as a defect,
+       not the day readout" on stderr. Four tests cover the agreement, the contradiction, the exit code, and the
+       proof-boundary honesty.
+   DEFECT FOUND BY THIS ITEM, in the instrument it cross-checks: the day readout declared itself UNSOUND - "classification
+   counts sum to 110 but rows is 113" - because day_readout.soundness() omitted `unmeasurable_no_words`, the class item
+   405 writes whenever the word check rejects a candidate. Every correctly-downgraded row therefore withheld every rate.
+   Fixed; the readout now reports sound OK and the live log shows 3 such downgrades, i.e. the word check firing in
+   production three times today.
+   Suites: system python3 420 passed; .venv 412 passed, 2 skipped.
+
+411. [ ] THE LANE'S OWN NUMBERS INCLUDE MY TESTING
+   WHY THIS IS NEXT, with the evidence. The live log now holds rows produced by my own experiments today - espeak clips
+   played to the Jabra, a 70 Hz rumble through the Anker, a mixed prompt-plus-tail clip, several deliberate rig faults -
+   and they are correctly classified (no_audible_speech, unmeasurable_no_words, playback_ignored), so nothing is lying.
+   But the receipt reports them as if they were the room's behaviour: "no_speech 29", "rig_audio 19" now describe partly
+   the operator's test bench, not a listener. A reader has no way to tell which sessions were experiments.
+   WHAT "DONE" MEANS.
+     (a) A session row can be marked as operator/test traffic at the time it is created (the drill already knows it is
+         about to play something), and that mark survives into the receipt.
+     (b) The day readout reports live-only counts BESIDE the all-inclusive ones, naming how many sessions were test
+         traffic, so neither number can be mistaken for the other.
+     (c) Proven on the existing log: the sessions identifiable as today's experiments are named by session and reason,
+         and the receipt shows both figures with the difference explained - without deleting or retracting a single
+         correctly-classified row.
+   REFUTE CONDITION. If a session cannot be attributed to test traffic with evidence, it must stay in the live count: a
+   guess that hides a real listener's silence is worse than a number that includes a test.

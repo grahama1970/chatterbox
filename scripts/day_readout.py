@@ -162,9 +162,13 @@ def soundness(report: dict) -> dict:
     """Name every count that cannot be trusted. An empty problems list is the only 'ok'."""
     problems: list[str] = []
     counts = report.get("counts") or {}
+    # Item 410 (found by the chain receipt's cross-check): this sum omitted `unmeasurable_no_words`, the class the
+    # word check (item 405) writes when it rejects an energy candidate. Every downgraded row therefore made the day
+    # receipt declare itself UNSOUND - "counts sum to 110 but rows is 113" - which withheld every rate. A class the
+    # report can emit must be in the sum, or the sum is an alarm that fires on correct behaviour.
     classified = sum(int(counts.get(k) or 0) for k in
                      ("reply_measured", "no_audible_speech", "unmeasurable_rig_audio_joined",
-                      "unmeasurable_invalid_span", "unclassified"))
+                      "unmeasurable_invalid_span", "unmeasurable_no_words", "unclassified"))
     rows = int(counts.get("rows") or 0)
     if classified != rows:
         problems.append(f"classification counts sum to {classified} but rows is {rows}: "
