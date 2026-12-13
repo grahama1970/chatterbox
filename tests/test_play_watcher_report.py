@@ -657,8 +657,48 @@ def test_the_bound_exists_so_failing_closed_cannot_hold_the_microphone_open():
     must exist, be enforced every iteration, and record that IT ended the session."""
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
     assert "MAX_SESSION_S" in src
-    assert "(time.time() - capture.spawned) >= MAX_SESSION_S" in src
+    # item 423 made the bound a parameter (--max-session-s), so assert the behaviour, not the old literal
+    assert "(time.time() - capture.spawned) >= max_session_s" in src
     assert 'ended_by="session_bound"' in src
     # and the row carries which mechanism ended it
     assert '"ended_by": ended_by' in src
     assert 'ended_by: str = "counted_stream_end"' in src
+
+
+def test_the_bound_is_overridable_so_it_can_be_exercised_without_a_two_minute_wait():
+    """Item 423: the bound that makes failing closed safe had only ever been proven by inspection. It must be an option
+    (with a documented default) so a live run can drive it."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert '"--max-session-s"' in src
+    assert 'CHATTERBOX_MAX_SESSION_S' in src
+    assert "max_session_s: float = MAX_SESSION_S" in src
+
+
+def test_a_bound_that_would_truncate_every_session_refuses_to_start():
+    """Found by proving item 423 live: with --max-session-s 5 and --window 6 the bound always fired before the reply
+    window, so every session was truncated and nothing could be measured - while the rows still read as ordinary
+    'no audible speech'. A bound at or below the reply window is a ceiling, not a safety net."""
+    q = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"),
+                        "--window", "6", "--max-session-s", "5"], capture_output=True, text=True, timeout=60)
+    assert q.returncode == 2, (q.returncode, q.stdout, q.stderr)
+    assert "not longer than the reply window" in q.stderr
+    assert "nothing could ever be measured" in q.stderr
+
+
+def test_the_bound_test_hook_has_one_meaning_per_value():
+    """Item 423 review finding: the hook was documented as "first session only" but "1" forced EVERY session, so a
+    multi-session run could produce all-bound evidence while the docs claimed otherwise. One value, one meaning."""
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+    import play_watcher as w
+
+    assert w.forced_unresolved_scope("first") == "first"
+    assert w.forced_unresolved_scope("FIRST") == "first"
+    assert w.forced_unresolved_scope("all") == "all"
+    # the old ambiguous value no longer means anything, and an unknown value is never silently treated as "all"
+    assert w.forced_unresolved_scope("1") == "none"
+    assert w.forced_unresolved_scope("bogus") == "none"
+    assert w.forced_unresolved_scope("") == "none"
+    assert w.forced_unresolved_scope(None) == "none"
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "the only values" in src          # an unusable value is announced, not guessed

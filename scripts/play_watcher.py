@@ -372,6 +372,23 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
 _SYNTHESIZER_APPS = {"espeak-ng", "espeak", "espeak-ng.exe"}
 
 
+def forced_unresolved_scope(value: str | None) -> str:
+    """Which sessions the item-423 test hook applies to: "first", "all", or "none" (item 423 follow-up).
+
+    Review finding: the hook was documented as "first session only" but the value "1" forced EVERY session, so a
+    multi-session run could silently produce all-bound evidence while the docs said otherwise. One value, one meaning:
+      "first" -> the first session of the run only
+      "all"   -> every session
+      anything else (including the old "1") -> none, and the caller says so instead of guessing
+    """
+    v = (value or "").strip().lower()
+    if v == "first":
+        return "first"
+    if v == "all":
+        return "all"
+    return "none"
+
+
 def session_end_decision(removed: str, counted_inputs: set[str]) -> str:
     """Does this 'remove' event end the session? (item 422)
 
@@ -467,7 +484,7 @@ def _watched_sink(explicit: str | None) -> str | None:
 
 
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
-          log_path: pathlib.Path, sink: str | None = None) -> int:
+          log_path: pathlib.Path, sink: str | None = None, max_session_s: float = MAX_SESSION_S) -> int:
     stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
     run_dir = OUT_ROOT / f"watch-{stamp}"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -651,7 +668,22 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                                 capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
                                 _ACTIVE["capture"] = capture
                                 in_session = 0
-                                counted_inputs = {inp} if inp else set()
+                                # Item 423 test hook: "an id that cannot be resolved" is a real condition (item 401's
+                                # `_sink_for_input` returns None when a stream is gone or unlisted). This makes the
+                                # FIRST session behave exactly like that, so the bound can be exercised live without a
+                                # 120 s wait. It is not a new behaviour: it only chooses which of the two existing
+                                # branches this session takes, and the row says which mechanism ended it.
+                                _raw = os.environ.get("CHATTERBOX_FORCE_UNRESOLVED_IDS")
+                                _scope = forced_unresolved_scope(_raw)
+                                if _raw is not None and _scope == "none":
+                                    print(f"[watch] ignoring CHATTERBOX_FORCE_UNRESOLVED_IDS={_raw!r}: the only values "
+                                          f"with a meaning are 'first' (first session) and 'all'", flush=True)
+                                if _scope == "all" or (_scope == "first" and attempts == 1):
+                                    print(f"[watch] test hook: treating sink-input {inp or '(no id)'} as unresolvable "
+                                          f"for this session (CHATTERBOX_FORCE_UNRESOLVED_IDS={_scope})", flush=True)
+                                    counted_inputs = set()
+                                else:
+                                    counted_inputs = {inp} if inp else set()
                             elif inp:
                                 counted_inputs.add(inp)
                                 print(f"[watch] playback {playbacks_observed} started -> recording "
@@ -688,7 +720,7 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
             # stayed on, and no reaction was ever measured.
             # Item 422's refute condition: failing closed must never hold the microphone open, so the bound is
             # enforced here, on every iteration, and the row records that the BOUND ended the session.
-            if capture is not None and (time.time() - capture.spawned) >= MAX_SESSION_S:
+            if capture is not None and (time.time() - capture.spawned) >= max_session_s:
                 cap = capture
                 capture = None
                 cap.stop()
@@ -1199,15 +1231,30 @@ def main(argv: list[str]) -> int:
                     default=OUT_ROOT / "play-watch.jsonl")
     ap.add_argument("--sink", help="only count playbacks to this sink (default: the Jabra, else the default sink)")
     ap.add_argument("--once", action="store_true", help="handle a single playback, then exit")
+    ap.add_argument("--max-session-s", type=float,
+                    default=float(os.environ.get("CHATTERBOX_MAX_SESSION_S", MAX_SESSION_S)),
+                    help="bound on one session in seconds (item 422/423): the session ends by the BOUND when no stream "
+                         "end can be attributed to it. Default 120 s")
     ap.add_argument("--report", action="store_true", help="print capture/reply rates from the log and exit")
     ap.add_argument("--since", help="ISO timestamp; only count log rows at or after it (excludes test traffic)")
     args = ap.parse_args(argv)
     if args.report:
         return report(args.log, args.since)
+    # Item 423, measured while proving the bound live: with --max-session-s 5 and --window 6 the BOUND always fired
+    # before the reply window ever elapsed, so every session was truncated to the bound and no reply could have been
+    # measured - a silent, total loss of measurement that looked like ordinary "no audible speech" rows. A bound at or
+    # below the reply window is not a safety net, it is a ceiling on every session.
+    if args.max_session_s <= args.window:
+        print(f"refusing to run: the session bound ({args.max_session_s:.0f}s) is not longer than the reply window "
+              f"({args.window:.0f}s), so every session would end at the bound before its reply window elapsed and "
+              f"nothing could ever be measured. Give a bound above the window.", file=sys.stderr)
+        return 2
     source = pick_microphone(args.source)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     print(f"[watch] microphone {source}; reply window {args.window:.0f}s; log {args.log}", flush=True)
-    return watch(source, args.window, args.once, args.latency_s, args.turn_id, args.log, args.sink)
+    print(f"[watch] session bound {args.max_session_s:.0f}s", flush=True)
+    return watch(source, args.window, args.once, args.latency_s, args.turn_id, args.log, args.sink,
+                 args.max_session_s)
 
 
 if __name__ == "__main__":

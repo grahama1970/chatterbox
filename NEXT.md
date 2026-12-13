@@ -15822,7 +15822,7 @@ t
        saying live evidence would increase confidence. Item 423 exists to close that gap rather than leave it implied.
    Suites: system python3 446 passed; tests/test_play_watcher_report.py 38 passed.
 
-423. [ ] THE BOUND THAT MAKES FAILING CLOSED SAFE HAS NEVER FIRED IN A LIVE RUN
+423. [x] THE BOUND THAT MAKES FAILING CLOSED SAFE HAS NEVER FIRED IN A LIVE RUN
    WHY THIS IS NEXT. Item 422 fails closed on an unattributable stream end, and its safety rests entirely on
    MAX_SESSION_S actually firing. That bound is proven by inspection and by a test, never by a live session - the same
    pattern this lane keeps finding: a mechanism verified everywhere except where it matters. A bound that does not fire
@@ -15837,3 +15837,43 @@ t
    REFUTE CONDITION. If the bound cannot be triggered without fabricating an unattributable session, the item records how
    the session was made unattributable and why that reflects a real condition (unresolved sink-input ids), rather than
    claiming a pass from a synthetic state that never occurs.
+   DONE 2026-12-13. Reviews: first openai/gpt-5.6-luna FAIL (one finding), then PASS on re-review
+   (/tmp/chatterbox-423b-receipt.json, verdict captured).
+   (a) The bound is an option: `--max-session-s` with default MAX_SESSION_S (120 s) and a CHATTERBOX_MAX_SESSION_S
+       override, threaded into watch() as `max_session_s`.
+   (b) LIVE PROOF, one run, standalone watcher (service stopped for the run, restarted and verified active after):
+         session 1, hook forcing an unresolvable id: watcher printed "not closing on unattributable stream end 1356482
+                     (session streams: none resolved)", then the bound fired ->
+                     row 2026-12-13T12:32:16-05:00, no_audible_speech, playback_end_s 20.139, ended_by "session_bound",
+                     capture-01.wav written and stopped (lsof: no holder), and the watcher went on to serve another session.
+   (c) The SAME run shows the other mechanism: row 2026-12-13T12:32:29-05:00, no_audible_speech, playback_end_s 2.616,
+       ended_by "counted_stream_end". So a bound-ended session and a stream-ended session are distinguishable live.
+   REFUTE CONDITION HANDLED HONESTLY: the bound was driven with CHATTERBOX_FORCE_UNRESOLVED_IDS, which selects an
+       EXISTING branch - `_sink_for_input` already returns None for a stream that is gone or unlisted - rather than
+       inventing a state the code cannot reach. It is env-only and off by default, so it cannot mask production behaviour.
+   TWO DEFECTS THIS ITEM FOUND AND FIXED:
+     1. With --max-session-s 5 and --window 6 the bound fired before the reply window on EVERY session, truncating them
+        all while the rows still read as ordinary "no audible speech" - a total loss of measurement that looked normal.
+        main() now REFUSES to start when the bound is not longer than the window (exit 2, reason on stderr). Proven:
+        `--window 6 --max-session-s 5` -> rc 2, "nothing could ever be measured. Give a bound above the window."
+     2. The review's finding: the hook was documented as "first session only" but the value "1" forced EVERY session, so
+        a multi-session run could produce all-bound evidence while the docs said otherwise. Replaced with
+        `forced_unresolved_scope()`: "first" -> first session, "all" -> every session, ANYTHING ELSE (including "1")
+        -> none, and an unusable value is announced ("the only values with a meaning are 'first' ... and 'all'").
+   Suites: system python3 449 passed; .venv 441 passed, 2 skipped; tests/test_play_watcher_report.py 41 passed.
+
+424. [ ] RE-MEASURE THE DAY: DID THE EPOCH AND BOUND FIXES CLEAR THE RESIDUAL, AND WHAT IS LEFT
+   WHY THIS IS NEXT. Item 420 found a residual: post-fix rows still claimed 0.261-0.280 s spans for a 2.6 s prompt. Items
+   421 (epoch = recording request) and 422/423 (attribution and bound) changed exactly the machinery that produced those
+   numbers, and nothing has re-measured the day since. Without that, the last day-scale statement in this file is known to
+   be stale, and a stale number is how this lane has misled itself before.
+   WHAT "DONE" MEANS.
+     (a) The measurability split computed again on the live log, scoped to rows AFTER item 421's watcher restart, with the
+         boundary and restart instant named.
+     (b) The residual named in 420 checked explicitly: are there still rows whose span is far shorter than their capture
+         length? Count them, and if any remain, quote one row with both numbers.
+     (c) A plain statement of the lane's current honest position: how many sessions since the fixes could have measured a
+         reply, whether any human reply has been measured (the answer is still expected to be zero), and the single
+         dependency that would change it (item 417, one human voice).
+   REFUTE CONDITION. If the post-fix window is too small to say anything, the item says so with the row count rather than
+   presenting a small sample as a trend.
