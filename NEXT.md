@@ -15614,7 +15614,7 @@ t
        AGREES (see 415(b)), which is what closed 415's last clause.
    Suites: system python3 439 passed; .venv 431 passed, 2 skipped.
 
-417. [HUMAN] THE INSTRUMENT IS READY AND THE LANE STILL HAS NEVER HEARD A HUMAN REPLY
+417. BLOCKED ON A HUMAN (no checkbox on purpose: the queue parser understands [ ] / [~] / [x], and this item is not agent-workable) — THE INSTRUMENT IS READY AND THE LANE STILL HAS NEVER HEARD A HUMAN REPLY
    WHY THIS IS NEXT. Items 388-416 built and proved: refusal levels, pre-flight, provenance, retention, rehearsal,
    retraction, annotation, attribution, transcription, chain receipt, test-traffic marking, a clean-window guard, one
    no-flag entry command, and now a run that makes exactly one sound and lands as a measurable session. Every gate around
@@ -15628,7 +15628,7 @@ t
      (c) The day readout's live-only numbers move: reply_measured and attributed both increment, with the turn named.
    REFUTE CONDITION. If a PASS run produces a reply whose words cannot be read back, the item records that plainly and
    does NOT count it as a measured reply - an unreadable reply is a transcription failure, not a human reply.
-   STATUS MARKER: [HUMAN] - NOT RUN, NOT DONE. It is deliberately not [x]: the lane still has ZERO human replies. The
+   STATUS: BLOCKED ON A HUMAN - NOT RUN, NOT DONE. It is deliberately not [x]: the lane still has ZERO human replies. The
    marker exists so the queue advances to work that does not need a person, instead of re-selecting this item every turn
    and re-running self-tests that can never satisfy it.
    STATE 2026-12-13: everything except the human line is DONE, and the item is BLOCKED ON ONE PERSON, not on code.
@@ -16054,7 +16054,7 @@ t
        recoverable by its own annotation and the row's bytes.
    Suites: system python3 454 passed; .venv 446 passed, 2 skipped; tests/test_day_readout.py 32 passed.
 
-429. [HUMAN] NOBODY HAS CHECKED THAT THE MICROPHONE CAN HEAR A PERSON AT ALL
+429. BLOCKED ON A HUMAN (same reason as 417) — NOBODY HAS CHECKED THAT THE MICROPHONE CAN HEAR A PERSON AT ALL
    WHY THIS IS NEXT, and it is the honest read on this lane: everything built since item 388 makes the instrument refuse
    correctly, and the lane's headline is still ZERO human replies. The one action that would change it is a person
    speaking (item 417, [HUMAN]). Before asking for that run again, the cheapest decisive question must be answered: can
@@ -16071,7 +16071,7 @@ t
          attempted only when the answer is yes.
    REFUTE CONDITION. If the quiet and speaking captures do not differ, the item records that the microphone cannot hear a
        person (a rig finding), not a failed test - and item 417 stays blocked on hardware, not on the operator's patience.
-   STATUS MARKER: [HUMAN] - the CODE is done and reviewed; the SPEAKING LEG needs one person for six seconds. Not [x]:
+   STATUS: BLOCKED ON A HUMAN - the CODE is done and reviewed; the SPEAKING LEG needs one person for six seconds. Not [x]:
        the mic has never heard a voice in this lane and the control below says a reply could NOT be measured right now.
    (a) DONE. scripts/hear_check.py: bounded parec capture (no prompt, no watcher session, writes NO row to the log),
        reporting capture peak, speech-band share (300-3000 Hz), low-band share (<200 Hz), and one of DEAF / HEARS_VOICE /
@@ -16095,3 +16095,22 @@ t
        test enforces it (`assert r["could_measure_now"] is (r["verdict"] == "QUIET")`), not a conditional that could never
        fail.
    Suites: system python3 459 passed; tests/test_hear_check.py 5 passed.
+
+430. [ ] THE LANE HAS NO END-TO-END PROOF: ONE COMMAND THAT RUNS THE ENTRY AND SHOWS THE READOUT MOVE
+   WHY THIS IS NEXT. Items 415-428 each proved one link by hand: the entry plays one sound, the row names its own
+   span and recorder startup, the classification is honest, the readout splits opportunities from rig faults, and usable
+   replies exclude test traffic. Nobody has ever shown, in ONE run, that a single entry invocation moves the published
+   readout in the way the code says it should. Every integration defect this session (two playbacks, a 0.18 s span, a
+   crashed chain receipt, "reply 2" over zero) was found by a human noticing two numbers disagreeing - the lane should
+   check that itself.
+   WHAT "DONE" MEANS.
+     (a) One command that: reads the readout's figures, runs the entry once with the stored prompt clip, waits for the
+         watcher's row, re-reads the readout, and asserts the DELTA it expects - one more session, classified
+         no_audible_speech, zero more usable replies, and the session landed (not not-a-prompt, not a rig fault).
+     (b) It FAILS when any of those deltas is wrong, quoting the before/after figures it compared rather than a generic
+         error.
+     (c) Proven twice: a passing run on the live rig, and a deliberately broken variant (for example pointing it at a log
+         where the session merges) that it refuses - so the proof command is known to be capable of failing.
+   REFUTE CONDITION. If an entry run cannot be automated without a person (because a PASS requires speech), the command
+   must prove the no-speaker path only and SAY that it does not exercise PASS - it must not claim end-to-end coverage of
+   the reply path, which still depends on one human (item 429's speaking leg, then 417).
