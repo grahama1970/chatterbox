@@ -810,6 +810,8 @@ def test_a_retraction_withholds_a_row_without_deleting_it(tmp_path):
     watcher = Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py"
     retract = Path(__file__).resolve().parents[1] / "scripts" / "retract_row.py"
     log = tmp_path / "log.jsonl"
+    readouts = tmp_path / "readouts"
+    readouts.mkdir()
     rows = [
         {"at": "2026-12-12T18:17:01-05:00", "attempt": 1, "playbacks_in_session": 1,
          "reply_classification": "reply_measured", "gap_s": 1.587, "capture": "real.wav"},
@@ -829,7 +831,8 @@ def test_a_retraction_withholds_a_row_without_deleting_it(tmp_path):
     assert before["counts"].get("retractions", 0) == 0
 
     q = subprocess.run([sys.executable, str(retract), "--log", str(log),
-                        "--at", "2026-12-13T10:09:35-05:00", "--reason", "synthetic clip", "--execute"],
+                        "--at", "2026-12-13T10:09:35-05:00", "--reason", "synthetic clip",
+                        "--readouts", str(readouts), "--execute"],
                        capture_output=True, text=True)
     assert q.returncode == 0, q.stderr
 
@@ -847,8 +850,26 @@ def test_a_retraction_withholds_a_row_without_deleting_it(tmp_path):
 
     # a second retraction of the same row is refused, and so is an unknown row
     again = subprocess.run([sys.executable, str(retract), "--log", str(log),
-                            "--at", "2026-12-13T10:09:35-05:00", "--reason", "x"], capture_output=True, text=True)
+                            "--at", "2026-12-13T10:09:35-05:00", "--reason", "x",
+                            "--readouts", str(readouts)], capture_output=True, text=True)
     assert again.returncode == 4, again.stderr
     missing = subprocess.run([sys.executable, str(retract), "--log", str(log),
-                              "--at", "2020-01-01T00:00:00-05:00", "--reason", "x"], capture_output=True, text=True)
+                              "--at", "2020-01-01T00:00:00-05:00", "--reason", "x",
+                              "--readouts", str(readouts)], capture_output=True, text=True)
     assert missing.returncode == 3, missing.stderr
+
+
+    # a receipt that cites the row must block a retraction unless --force, and --force must record the citation
+    (readouts / "readout-20261213T000000000000Z.json").write_text(
+        json.dumps({"counts": {"reply_measured": 1}, "window": {"at": "2026-12-12T18:17:01-05:00"}}))
+    blocked = subprocess.run([sys.executable, str(retract), "--log", str(log),
+                              "--at", "2026-12-12T18:17:01-05:00", "--reason", "cited row",
+                              "--readouts", str(readouts)], capture_output=True, text=True)
+    assert blocked.returncode == 5, blocked.stderr
+    assert "cited by" in blocked.stderr
+    forced = subprocess.run([sys.executable, str(retract), "--log", str(log),
+                             "--at", "2026-12-12T18:17:01-05:00", "--reason", "cited row", "--force",
+                             "--readouts", str(readouts), "--execute"], capture_output=True, text=True)
+    assert forced.returncode == 0, forced.stderr
+    last = [json.loads(l) for l in log.read_text().splitlines() if l.strip()][-1]
+    assert last["cited_by"], last

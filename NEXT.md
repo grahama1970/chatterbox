@@ -15063,7 +15063,7 @@ t
    THE LANE'S HONEST POSITION NOW: it has never measured a human reply. Every number it can show is either a render,
    a room, or silence - and it says so.
 
-404. [ ] THE LANE CANNOT HEAR WORDS AT ALL
+404. [x] THE LANE CANNOT HEAR WORDS AT ALL
    WHY THIS IS NEXT, with the evidence that raised it. Item 403's decisive check - "did anyone speak?" - could not be
    run: faster-whisper is not installed here, and transcription is faster-whisper only (no whisper-1 API, no
    openai-whisper, no whisperx). So every verdict about a candidate reply rests on energy and periodicity statistics,
@@ -15080,3 +15080,46 @@ t
    REFUTE CONDITION. If the model cannot be obtained offline within a bounded attempt, the item records NOT RUN with
    the exact failure and the lane keeps using statistical verdicts - but then every verdict must say "ASR unavailable"
    in the same sentence, instead of quietly implying the audio was fully examined.
+   DONE 2026-12-13. Reviewer: openai/gpt-5.6-luna PASS (/tmp/chatterbox-404-receipt.json, verdict captured).
+   (a) faster-whisper 1.2.1 was ALREADY in the lane's venv; what was broken was its dependencies, and that is why item
+       403 honestly said "not installed" - I checked the system interpreter, not the venv. Fixed: huggingface_hub pinned
+       1.26.0 -> 0.36.2 and av pinned 19.1.0 -> 13.1.0, because faster_whisper/audio.py calls
+       av.open(..., metadata_errors="ignore") and av 19.1.0 rejects that keyword. Model base.en was already cached.
+   (b) scripts/transcribe_capture.py transcribes one capture or a --start/--end range, printing segment times with an
+       offset, the words, and a verdict (SPEECH rc 0 / NO_SPEECH rc 7 / missing rc 3 / unavailable rc 4 / timeout rc 5
+       / ASR failure rc 6). Bounds are enforced in code: one model per process, SIGALRM timeout (default 240 s),
+       --mem-cap-gb, no fan-out, and a quiet capture is boosted (gain only when peak < 8000) so a whisper gets a fair
+       hearing.
+   (c) PROVEN on known content: the rehearsal clip (/tmp/cbx_rehearsal_prompt.wav, canonical line "The kettle is on the
+       counter and the tea is ready") transcribes to 'The kettle is on the counter and 30 is ready.' - SPEECH, rc 0
+       ('tea' -> "30" is the model's slip, the words are there). And item 403's segment is confirmed NO_SPEECH at gain
+       x28.4, both 4.62-5.80 s and the wider 4.0-7.0 s: the retraction in 403 stands, now verified in words rather than
+       only in statistics.
+   THE BOUND THAT ALMOST BLOCKED THIS, recorded because it would block anyone repeating it: a 6 GiB RLIMIT_AS kills the
+   stack (rc 124, "libgfortran...: failed to map segment from shared object") because RLIMIT_AS caps VIRTUAL address
+   space and the av/ctranslate2 load reserves far more than it touches; numpy and ctranslate2 alone import fine under
+   the same cap. Default is now 24 GiB, with --mem-cap-gb 0 to disable.
+   Also fixed here: retract_row.py hardcoded the live readouts directory, so its cited-receipt refusal could not be
+   tested and depended on machine state. --readouts now injects it, and the test covers refuse-without-force and
+   force-records-citing. Lane suite: 397 passed.
+
+405. [ ] THE DETECTOR MUST ASK FOR WORDS BEFORE IT CALLS SOMETHING A REPLY
+   WHY THIS IS NEXT, with the two measurements that raised it. In one day this lane wrote two false replies into the live
+   log: an espeak render (2026-12-13T10:09:35, gap 0.793) and a segment indistinguishable from the render (2026-12-12T18:17:01,
+   gap 1.587). Both passed the detector because it decides on energy and periodicity alone. Item 404 just proved the
+   missing check is available and cheap: the espeak clip transcribes to its words, and the false segment returns
+   NO_SPEECH at gain x28.4.
+   WHAT "DONE" MEANS.
+     (a) When a candidate passes the energy bar, the detector transcribes that segment before classifying it. NO_SPEECH
+         means it is not a reply: it is classified as its own named class (e.g. unmeasurable_no_words) with the
+         transcript check recorded on the row, never as reply_measured.
+     (b) The word check is bounded and cannot hurt the live loop: it runs only on candidates, uses one cached model per
+         process, has a hard timeout, and FAILS OPEN to the current statistical verdict (with the row saying the word
+         check was unavailable) rather than dropping a possible real reply when ASR is missing.
+     (c) Proven by replaying the two known-bad captures through the new path: neither produces reply_measured, while the
+         rehearsal reply that WAS measured (item 400, gap 0.837) still does - and that rehearsal's own capture is the
+         control, because its reply came through a pipe source, not a speaker.
+   REFUTE CONDITION. If the word check would classify a genuine quiet human reply as NO_SPEECH, the check must not be
+   a veto on its own: it may only DOWNGRADE to a named non-reply class when the segment also lacks speech-like
+   periodicity, and the row must say which check decided. A veto that silences real people is worse than a detector that
+   admits it cannot tell.

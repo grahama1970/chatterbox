@@ -37,12 +37,13 @@ def load(log: pathlib.Path) -> list[dict]:
     return rows
 
 
-def citing_receipts(at: str) -> list[str]:
+def citing_receipts(at: str, readouts: pathlib.Path | None = None) -> list[str]:
     """Which published readouts already counted the row being retracted."""
     hits = []
-    if not READOUTS.exists():
+    readouts = readouts or READOUTS
+    if not readouts.exists():
         return hits
-    for f in sorted(READOUTS.glob("readout-*.json")):
+    for f in sorted(readouts.glob("readout-*.json")):
         try:
             if at in f.read_text():
                 hits.append(str(f))
@@ -59,6 +60,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--by", default="play_watcher/retract_row.py")
     ap.add_argument("--force", action="store_true", help="retract even if a published readout cited the row")
     ap.add_argument("--execute", action="store_true", help="append the retraction (default: dry run)")
+    ap.add_argument("--readouts", type=pathlib.Path, default=READOUTS,
+                    help="where to look for receipts that already cite the row (default: the live readouts)")
     a = ap.parse_args(argv)
 
     rows = load(a.log)
@@ -71,7 +74,7 @@ def main(argv: list[str]) -> int:
         return 4
     target = targets[-1]
 
-    cited = citing_receipts(a.at)
+    cited = citing_receipts(a.at, a.readouts)
     if cited and not a.force:
         print(f"REFUSED: {a.at} is cited by {len(cited)} published readout(s):", file=sys.stderr)
         for c in cited:
