@@ -15941,7 +15941,7 @@ t
         so counts and words agree - asserted by test.
    Suites: system python3 451 passed; .venv 443 passed, 2 skipped; tests/test_day_readout.py 29 passed.
 
-426. [ ] THE PUBLISHED DAY RECEIPT STILL DESCRIBES THE OLD BUCKETS
+426. [x] THE PUBLISHED DAY RECEIPT STILL DESCRIBES THE OLD BUCKETS
    WHY THIS IS NEXT. Items 418-425 changed what the readout can say (three-way split, prompt criterion, instrument vs
    silence). The scheduled job chatterbox-347-day-readout reads latest.json and quotes its headline, so until a fresh
    receipt is written on current code, the lane's own published status describes a readout that no longer exists - and
@@ -15956,3 +15956,44 @@ t
    REFUTE CONDITION. If the scheduled job's prompt cites a field that no longer exists, the item records the exact field
    and the replacement rather than editing the live job silently - a cron prompt that cites a stale field is the same
    class of defect as a stale number.
+   DONE 2026-12-13.
+   (a) A fresh receipt on current code: /mnt/storage12tb/skills/chatterbox-speak/outputs/readouts/
+       readout-20261213T174501282161Z.json, written 2026-12-13T17:45:01+00:00. Its headline now carries all four buckets:
+         measurable: 47 session(s) could have measured a reply, 107 could not have measured one whatever anyone said,
+         25 were not the prompt at all (shorter than half of the 2.60s prompt, or ended by the bound), 0 carried a class
+         this split does not know
+   (b) Reconciled against a direct measurability() call over the same log and window IN THE SAME TURN:
+         receipt: 47 / 107 / 25 / 0        direct: 47 / 107 / 25 / 0        agree: True
+       so the published headline and the underlying numbers are shown to agree rather than assumed to.
+   (c) The scheduled job's prompt (chatterbox-347-day-readout) was READ, not assumed. It cites window_class,
+       window.span_human, counts.playbacks_observed, counts.reply_measured, liveness.mechanism_starts,
+       liveness.restarts and the soundness line. EVERY ONE of those fields still exists in the fresh receipt (checked
+       field by field), so nothing it quotes was renamed away.
+   LIVE CONFIG EDIT, DISCLOSED: the job's prompt is stored at
+       ~/.pi/agent/schedule-prompts/projects/d06eeb13be73dc7b2c93a502f359e11d40cbc8249c3a6097774579b02999b30a.json
+       and I appended step 5 so the job also quotes measurability.could_measure, measurability.could_not_measure,
+       measurability.not_a_prompt and measurability.statement - otherwise the nightly status would still omit the split
+       this item is about. Backup: the same path with .bak-426 appended. Verified by readback that the prompt now cites
+       those fields. This file is outside the repo, so it is not part of the commit.
+   Suites unchanged by this item (measurement + one prompt edit): system python3 451 passed; .venv 443 passed, 2 skipped.
+
+427. [ ] THE RECEIPT SAYS reply_measured 2 WHILE THE LANE SAYS ZERO
+   WHY THIS IS NEXT, straight out of the receipt item 426 published. It reads:
+       counts.reply_measured 2
+       replies: attributed 0 | classified 2 | without provenance 2
+       live   : rows 165 | reply 2 ...
+   but this lane's honest headline, stated in item 417 and repeated in every recent report, is ZERO human replies: one of
+   those two rows was RETRACTED as unknown and the other was annotated UNKNOWN and refused as corpus material. A reader of
+   the receipt sees "reply 2" and no way to know that both are refused - the same class of defect as a false reply row,
+   living in the published numbers instead of in the log.
+   WHAT "DONE" MEANS.
+     (a) State what those 2 rows actually are, from the log: their timestamps, their retraction/annotation verdicts, and
+         why each is refused.
+     (b) The receipt stops reporting an unqualified reply_measured count: the headline must distinguish replies that count
+         (attributed, not retracted, not annotated UNKNOWN) from rows that merely carry the class, so "reply 2" can never
+         again be read as two human replies.
+     (c) Proven on the live log: the new figure and the old figure are both quoted for the same window, with the two
+         refused rows named, and the statement that the lane has zero usable replies agrees with the rows.
+   REFUTE CONDITION. If a retracted/UNKNOWN row must remain counted for audit purposes, the item keeps it visible as an
+       audit figure and says so explicitly - it must not delete history to make the headline read zero, because hiding a
+       row is how the earlier false reply became invisible in the first place.
