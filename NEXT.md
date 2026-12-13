@@ -16355,6 +16355,44 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+439. [x] THE INVALID-SPAN ROW ASSERTS AN INSTRUMENT FAULT WITHOUT MEASURING ANYTHING - ONE OF THE TWO LIVE CASES SHOWS NO PLAYBACK AUDIO AT ALL
+   WHY, from the day readout: 66 sessions carry unmeasurable_invalid_span. Most predate item 419's counted-stream fix (45 of
+   them in the 11:00 hour alone), but TWO postdate the running build (mechanism start 12:32:37):
+       2026-12-13T12:39:39  playback_end_s 0.056  span rms 0.00129  post-span rms 0.00123
+       2026-12-13T12:56:01  playback_end_s 0.154  span rms 0.00327  post-span rms 0.00284
+   The row's `reason` says, for ANY span under MIN_PLAYBACK_S, "this is an INSTRUMENT fault, not a silent room". That is a
+   CAUSE ASSERTED WITHOUT MEASUREMENT, and the first case does not support it: its audio during the claimed span is
+   indistinguishable from the audio after it (0.00129 vs 0.00123), so nothing was playing - a very short or very quiet
+   stream is a different event from a recorder that started late.
+   WHAT "DONE" MEANS.
+     (a) The row MEASURES the span instead of asserting: span rms and the post-span rms are recorded, and the
+         interpretation follows from them, not from the fact that the span was short.
+     (b) The two interpretations are named: audio in the span at least 2x the post-span level => a late-started capture
+         (instrument fault); otherwise => the stream itself was shorter/quieter than a playback (not an instrument fault).
+     (c) Proven both ways on synthetic captures, and re-read against the two live rows so their reason matches their audio.
+   REFUTE CONDITION. If the 2x criterion cannot separate the two live cases (0.00129/0.00123 = 1.05 vs 0.00327/0.00284 =
+     1.15), then BOTH are the same class and the item must say so and name the single class rather than inventing a split
+     the audio does not support.
+   DONE 2026-12-13. THE REFUTE CONDITION FIRED AND IS THE OUTCOME: measured on the two live rows, span rms vs the level
+   after it is 1.04 (12:39:39: 0.00129 vs 0.00124) and 1.09 (12:56:01: 0.00327 vs 0.00300) - both far under the 2x split, so
+   BOTH live cases are ONE class: `short_or_quiet_stream` (the stream itself was shorter/quieter than a playback). No live
+   row supports a "late-started capture" reading, and the split is NOT presented as measured on real data.
+   WHAT SHIPPED:
+     (a) finalise() now MEASURES the span before naming a cause: `span_rms` and `post_span_rms` are recorded on the row,
+         and `_short_span_reason()` builds the reason FROM those numbers. The old text asserted "this is an INSTRUMENT
+         fault, not a silent room" for any span under 0.25 s regardless of the audio.
+     (b) Two interpretations are named and each is exercised: `late_started_capture` only when the span carries >= 2x the
+         audio after it (audio IS present in the span), otherwise `short_or_quiet_stream` ("no distinct playback audio in
+         the span ... NOT evidence of a late-started capture"). Unreadable audio => "no cause is claimed".
+     (c) Proven on synthetic captures in both directions (a loud 50 ms head then quiet tail -> late_started_capture; a flat
+         capture -> short_or_quiet_stream; missing file -> no cause), plus the wording pinned so the bare cause cannot
+         return in emitted text (it may survive only in a comment).
+   WHY THIS MATTERED: the row was telling a reader the recorder was at fault when, for the one live case we could measure,
+   nothing distinct was playing. That is the same failure the lane keeps recording - a cause asserted in the grammar of a
+   measured fact.
+   Suites: system python3 492 passed; .venv 484 passed, 2 skipped; tests/test_play_watcher_report.py 50 passed.
+
+
 438. [x] THE "ASK THE OPERATOR ABOUT WORDLESS ROWS" GAP IS REAL BUT UNFIXABLE WITHOUT ATTRIBUTION - MEASURED, CHANGE REVERTED
    HYPOTHESIS (raised by 437, tested here): the classifier deliberately bins some real replies as unmeasurable_no_words,
    and those rows are finalised with NO human prompt at all, so a reply the recogniser missed would silently vanish and

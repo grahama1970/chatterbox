@@ -625,9 +625,15 @@ def test_a_short_span_names_the_startup_and_the_capture_length():
     """Item 421's blame rule: a bare 0.25 s constant must not decide that a human was silent. The reason has to carry the
     two numbers that attribute the fault - the recorder's measured startup and how much audio the capture holds."""
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
-    assert "this is an INSTRUMENT fault" in src
-    assert "the recorder's measured startup was" in src
-    assert "the capture holds" in src
+    # Item 439 replaced the bare cause with a measured one: the startup and capture length are still quoted, but the
+    # cause now follows from span rms vs post-span rms.
+    assert "recorder startup" in src
+    assert "capture holds" in src
+    assert "span_rms" in src and "post_span_rms" in src
+    # the retracted wording may survive only as a comment explaining what was replaced - never in emitted text
+    for line in src.splitlines():
+        if "this is an INSTRUMENT fault" in line:
+            assert line.lstrip().startswith("#"), f"unearned bare-cause wording is in live text: {line!r}"
     assert "_capture_seconds(cap.path)" in src
 
 
@@ -801,3 +807,69 @@ def test_the_withdrawn_lower_floor_is_documented_with_the_numbers_that_killed_it
     assert "0.502" in src, "the lowest measured real-speech band share must be quoted"
     assert "POPULATIONS OVERLAP" in src
     assert "SPEECH_BAND_FLOOR = 0.60" in src
+
+
+# --- item 439: the invalid-span row must MEASURE its cause instead of asserting one --------------------------------
+
+def _short_cap(tmp_path, name, loud_first: float, quiet_after: float):
+    import array, wave, pathlib as _p
+    p = tmp_path / name
+    sr = 16000
+    head = [int(32768 * loud_first), -int(32768 * loud_first)] * int(sr * 0.05)
+    tail = [int(32768 * quiet_after), -int(32768 * quiet_after)] * int(sr * 1.0)
+    with wave.open(str(p), "wb") as fh:
+        fh.setnchannels(1); fh.setsampwidth(2); fh.setframerate(sr)
+        fh.writeframes(array.array("h", head + tail).tobytes())
+    return _p.Path(p)
+
+
+def test_a_span_with_audio_is_named_a_late_started_capture(tmp_path):
+    """Item 439(b): if the claimed span carries audio at least 2x the level after it, something WAS playing and the
+    recorder started late. Before this, the row asserted 'this is an INSTRUMENT fault' for every short span."""
+    pw = _pw()
+    cap = _short_cap(tmp_path, "loud.wav", 0.12, 0.01)
+    span = pw._seg_rms(str(cap), 0.0, 0.05)
+    post = pw._seg_rms(str(cap), 0.05, 1.0)
+    assert span >= 2.0 * post, (span, post)
+
+    class C:
+        path = cap
+        startup_s = 0.05
+    reason = pw._short_span_reason(0.05, C, span, post, "late_started_capture")
+    assert "audio IS present in the span" in reason
+    assert "recorder started after the playback had begun" in reason
+    assert "INSTRUMENT fault" not in reason
+
+
+def test_a_silent_span_is_not_called_an_instrument_fault(tmp_path):
+    """The live case that made this item: 12:39:39 has span rms 0.00129 vs 0.00123 after it. Nothing distinct was
+    playing, so a late-started capture is NOT supported and the row must say so."""
+    pw = _pw()
+    cap = _short_cap(tmp_path, "flat.wav", 0.0013, 0.0012)
+    span = pw._seg_rms(str(cap), 0.0, 0.056)
+    post = pw._seg_rms(str(cap), 0.056, 1.0)
+    class C:
+        path = cap
+        startup_s = 0.05
+    reason = pw._short_span_reason(0.056, C, span, post, "short_or_quiet_stream")
+    assert "no distinct playback audio in the span" in reason
+    assert "NOT evidence of a late-started capture" in reason
+    assert "INSTRUMENT fault" not in reason
+
+
+def test_an_unreadable_span_claims_no_cause():
+    pw = _pw()
+    class C:
+        path = pathlib.Path("/nonexistent/x.wav")
+        startup_s = float("nan")
+    reason = pw._short_span_reason(0.05, C, None, None, "unmeasured")
+    assert "no cause is claimed" in reason
+
+
+def test_the_two_live_cases_are_the_same_class_and_the_code_says_so():
+    """Item 439's REFUTE CONDITION fired: ratios 1.04 and 1.09 are both far under 2x, so the audio does not support a
+    two-way split on live data. This test pins the honest wording so the split is not later presented as measured."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert "short_or_quiet_stream" in src and "late_started_capture" in src
+    assert "no distinct playback audio in the span" in src
+    assert "late-started capture" in src

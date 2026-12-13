@@ -567,6 +567,24 @@ def _watched_sink(explicit: str | None) -> str | None:
         return None
 
 
+def _short_span_reason(end_s: float, cap, span_rms: float | None, post_rms: float | None,
+                       interp: str) -> str:
+    """Item 439: state what the audio supports, never a bare cause. Both levels are quoted so a reader can check the
+    claim against the numbers."""
+    startup = getattr(cap, "startup_s", float("nan"))
+    held = _capture_seconds(cap.path) if hasattr(cap, "path") else float("nan")
+    head = (f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s (recorder startup {startup:.3f}s, capture holds "
+            f"{held:.3f}s)")
+    if interp == "late_started_capture":
+        return (f"{head}: audio IS present in the span ({span_rms:.5f} rms vs {post_rms:.5f} after it, "
+                f"{span_rms / post_rms:.1f}x) - the recorder started after the playback had begun")
+    if interp == "short_or_quiet_stream":
+        return (f"{head}: no distinct playback audio in the span ({span_rms:.5f} rms vs {post_rms:.5f} after it) - "
+                f"the stream itself was shorter or quieter than a playback, so this is NOT evidence of a "
+                f"late-started capture")
+    return f"{head}: the span's audio could not be read, so no cause is claimed"
+
+
 def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: str | None,
           log_path: pathlib.Path, sink: str | None = None, max_session_s: float = MAX_SESSION_S) -> int:
     stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -628,6 +646,18 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         it must not be counted as "nobody replied"."""
         nonlocal turn_id
         if end_s < MIN_PLAYBACK_S:
+            # Item 439: measure before claiming. A span is compared with the audio AFTER it in the same capture: if the
+            # span is carrying playback audio it stands out against the tail; if it does not, nothing was playing and
+            # this was a very short/quiet stream, not a recorder that started late.
+            _span_rms = _seg_rms(str(cap.path), 0.0, max(end_s, 0.005))
+            _tail_from = max(end_s, 0.005)
+            _post_rms = _seg_rms(str(cap.path), _tail_from, 1.0)
+            if _span_rms is None or _post_rms is None:
+                _interp = "unmeasured"
+            elif _span_rms >= 2.0 * _post_rms:
+                _interp = "late_started_capture"
+            else:
+                _interp = "short_or_quiet_stream"
             record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                       "capture": str(cap.path), "playbacks_in_session": covered,
                       "beat_interval_s": HEARTBEAT_S,
@@ -639,10 +669,14 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                       # numbers that decide the question - what the recorder's own startup was, and how much audio the
                       # capture actually holds - so the fault is attributed to the recorder on evidence. A span far
                       # shorter than the capture itself means the session ended early, not that the room was silent.
-                      "reason": (f"playback span {end_s:.3f}s under {MIN_PLAYBACK_S}s: this is an INSTRUMENT fault, "
-                                 f"not a silent room - the recorder's measured startup was "
-                                 f"{getattr(cap, 'startup_s', float('nan')):.3f}s and the capture holds "
-                                 f"{_capture_seconds(cap.path):.3f}s of audio"),
+                      # Item 439: this used to ASSERT "this is an INSTRUMENT fault" for any short span. Two live rows
+                      # (12:39:39 and 12:56:01) showed the claim was not earned: one had no distinct playback audio in
+                      # the claimed span at all. The row now measures the span against the audio that follows it and
+                      # names the interpretation the numbers support.
+                      "span_rms": (None if _span_rms is None else round(_span_rms, 5)),
+                      "post_span_rms": (None if _post_rms is None else round(_post_rms, 5)),
+                      "span_interpretation": _interp,
+                      "reason": _short_span_reason(end_s, cap, _span_rms, _post_rms, _interp),
                       "reaction_present": False, "gap_s": None, "at": _now()}
             with log_path.open("a") as fh:
                 fh.write(json.dumps(record) + "\n")
