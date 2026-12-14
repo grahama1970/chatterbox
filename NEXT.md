@@ -1,3 +1,17 @@
+452. [ ] DURABLE AUDIBLE CONVERSATION CONTEXT VIA MEMORY agent_conversations ENDPOINT
+   WHY (Graham 2026-12-14): the audible exchanges keep history only in-process (audible_exchange.py / unified_listener.py
+   build_context(history)); every run or daemon restart starts empty. $memory has agent_conversations (measured
+   2026-12-14: /count -> 33,012 docs, fields session_id/turn_id/sender/text, plus conversation_compactions) and routes
+   /agent-conversations/turn, /session-close, /archive-session, /exchange; no simple read-back endpoint and no audible
+   turn shape.
+   ACTION TAKEN: messaged the memory pi session (01a1ad5c) to create/confirm a straightforward pair - APPEND TURN
+   (session_id, speaker, text, turn_id, ts) and READ RECENT TURNS (session_id, limit/since) - or to tell me the minimal
+   payload for /agent-conversations/turn + a read route. Chatterbox will call it over HTTP (httpx), never write Arango
+   directly. Then: seed the daemon's history from memory on start, write each heard/answer turn, and let the existing
+   rolling compaction (context_budget_tokens/max_turns) replace the local char-budget compaction.
+   ALSO CORRECT THE RECORD: the 448 live run WAS multi-turn with prior turns in build_context (alex turn 2 referenced
+   "tea first" from jordan turn 1; jordan turn 3 referenced AC-6(2) from alex turn 2) - but in-process only, lost at exit.
+
 451. [x] UNIFIED LISTENER BACKGROUND DAEMON - ALWAYS LISTENING, CONVERSATION STATE ACROSS WINDOWS
    scripts/unified_listener.py: serve() + `--daemon [--max-windows N] [--state ledger.jsonl]` runs window after window:
    record 44.1 kHz from the Jabra mic, collapse overlapping segments of one utterance, diarize + transcribe, route a
