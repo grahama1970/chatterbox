@@ -13,6 +13,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -91,16 +92,130 @@ def live(source: str = "", seconds: int = 8, turns: int = 1, budget: int = 4000,
     return out
 
 
+def _norm_words(text: str) -> list[str]:
+    import re
+    return re.sub(r"[^a-z0-9 ]", " ", (text or "").lower()).split()
+
+
+def is_echo(words: str, answer: str) -> bool:
+    """True when `words` is a contiguous fragment of our own last spoken answer (the room mic hearing our TTS)."""
+    w, a = _norm_words(words), _norm_words(answer)
+    if not w or not a:
+        return False
+    n = len(w)
+    return any(a[i:i + n] == w for i in range(len(a) - n + 1))
+
+
+def collapse_overlapping(rows: list[dict]) -> list[dict]:
+    """Drop the double-representation of one utterance when adjacent diarization windows disagree on the speaker and
+    overlap in time (measured 2026-12-14: 'Hey Jordan.' 0.0-1.5 speaker None and 'Hey Jordan, what do you think
+    about the kettle?' 0.75-3.0 speaker alex were both routed to jordan). Where two rows overlap, keep the one with
+    more words (the fuller sentence)."""
+    out: list[dict] = []
+    for r in sorted([x for x in rows if x.get("words")], key=lambda x: x.get("start_s", 0.0)):
+        if out and r.get("start_s", 0.0) < out[-1].get("end_s", 0.0):
+            # Overlap alone is NOT duplication: two different utterances can overlap in time. Collapse only when one
+            # row's words are a fragment of the other's (the same spoken line represented twice).
+            prev = out[-1]
+            if is_echo(prev["words"], r["words"]) or is_echo(r["words"], prev["words"]):
+                if len(_norm_words(r["words"])) >= len(_norm_words(prev["words"])):
+                    out[-1] = r
+                continue
+            # distinct utterances that merely overlap: keep both
+        out.append(r)
+    return out
+
+
+def serve(source: str = "", seconds: int = 8, max_windows: int | None = None, budget: int = 4000,
+          speak_replies: bool = True, partner: str | None = None, state_path: str | None = None) -> dict:
+    """Item 451: the unified listener as a background daemon. Window after window: record from the mic, diarize +
+    transcribe, route a wake word (or the locked partner) to that agent, speak the answer in its own voice, and keep
+    the conversation state across windows. Skips duplicate utterances and echoes of its own last answer."""
+    import audible_exchange as ax
+    import voice_registry as vr
+    source = source or ax.JABRA_IN
+    reg = vr.load_or_enroll()
+    history: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    stats = {"windows": 0, "heard": 0, "answered": 0, "skipped_duplicate": 0, "skipped_echo": 0}
+    last_answer = ""
+    w = 0
+
+    def log(rec: dict) -> None:
+        print(json.dumps(rec), flush=True)
+        if state_path:
+            with open(state_path, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+
+    while max_windows is None or w < max_windows:
+        wav = pathlib.Path(f"/tmp/unified-daemon-{w}.wav")
+        record(source, seconds, wav)
+        stats["windows"] += 1
+        try:
+            rows = collapse_overlapping(listen_file(wav, reg))
+        finally:
+            # A window WAV is ~318 MB/hour of recording; never leave it behind on success or failure.
+            try:
+                wav.unlink()
+            except FileNotFoundError:
+                pass
+        for r in rows:
+            words = (r.get("words") or "").strip()
+            if not words:
+                continue
+            key = " ".join(_norm_words(words))
+            if key in seen:
+                stats["skipped_duplicate"] += 1
+                continue
+            seen.add(key)
+            if len(seen) > 2000:            # bounded memory for a long-running daemon
+                seen.pop(next(iter(seen)))
+            if last_answer and is_echo(words, last_answer):
+                stats["skipped_echo"] += 1
+                log({"echo_skipped": words})
+                continue
+            stats["heard"] += 1
+            log({"heard": r})
+            history.append((r.get("speaker") or "unknown", words))
+            named = r.get("addressed_to")
+            if named:
+                partner = named            # wake word switches AND locks the partner
+            target = named or partner
+            if not target:
+                continue                   # nobody addressed yet: keep listening
+            ans, err = ax.ask_agent(target, ax.build_context(history, budget))
+            if ans is None:
+                raise SystemExit(f"FAIL: addressed agent {target!r} did not answer: {err}")
+            stats["answered"] += 1
+            history.append((target, ans))
+            log({"answer_from": target, "text": ans})
+            if speak_replies:
+                p = ax.render_line(ans, ax.ANS_WAV, voice=ax.voice_for(target))
+                ax.play_line(p, ax.ANKER_OUT)
+                # only a reply that actually played can be echoed back by the room; a text-only reply is not "heard"
+                last_answer = ans
+        w += 1
+    return stats
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Unified listener: speaker-segmented transcript with wake-word routing.")
     ap.add_argument("--wav", help="file mode: a recording to diarize/transcribe")
     ap.add_argument("--live", action="store_true", help="live mode: record from the mic and route wake words")
+    ap.add_argument("--daemon", action="store_true", help="daemon mode: continuous windows with conversation state")
+    ap.add_argument("--max-windows", type=int, default=0, help="daemon: stop after N windows (0 = run until killed)")
+    ap.add_argument("--state", default=None, help="daemon: JSONL ledger path")
     ap.add_argument("--source", default="", help="capture source (default: the Jabra mic)")
     ap.add_argument("--seconds", type=int, default=8)
     ap.add_argument("--turns", type=int, default=1)
     ap.add_argument("--registry", default=None)
     a = ap.parse_args(argv)
     import voice_registry as vr
+    if a.daemon:
+        stats = serve(source=a.source, seconds=a.seconds,
+                      max_windows=(a.max_windows or None), state_path=a.state)
+        print(json.dumps({"stats": stats}), flush=True)
+        return 0
     if a.live:
         live(source=a.source, seconds=a.seconds, turns=a.turns)
         return 0

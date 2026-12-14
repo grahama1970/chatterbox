@@ -134,3 +134,133 @@ def test_no_speech_verdict_is_valid_and_kept(monkeypatch):
     reg = {"agents": {"alex": {"wake": ["alex"]}}}
     out = ul2.listen_file("x.wav", reg)
     assert out and out[0]["verdict"] == "NO_SPEECH" and out[0]["words"] == ""
+
+
+def _run_daemon(monkeypatch, windows_rows, answers):
+    """Run serve() over mocked windows. windows_rows: list of listen_file results per window."""
+    import itertools
+    import voice_registry as vr
+    import audible_exchange as ax
+    monkeypatch.setattr(vr, "load_or_enroll", lambda *a, **k: {"agents": {"alex": {}, "jordan": {}}})
+    monkeypatch.setattr(ul, "record", lambda src, sec, out: out)
+    rows_it = itertools.cycle(windows_rows)
+    monkeypatch.setattr(ul, "listen_file", lambda wav, reg: next(rows_it))
+    asked: list[str] = []
+    ans_it = itertools.cycle(answers)
+    monkeypatch.setattr(ax, "ask_agent", lambda t, text, **k: (asked.append(t) or (next(ans_it), None)))
+    monkeypatch.setattr(ax, "build_context", lambda *a, **k: "ctx")
+    rendered: list[tuple[str, str]] = []
+    monkeypatch.setattr(ax, "render_line", lambda text, out, **k: (rendered.append((text, k.get("voice"))), out)[1])
+    monkeypatch.setattr(ax, "play_line", lambda *a, **k: None)
+    stats = ul.serve(seconds=1, max_windows=len(windows_rows))
+    return stats, asked, rendered
+
+
+def _heard(words, speaker="alex", addressed_to=None):
+    return [{"start_s": 0.0, "end_s": 1.0, "speaker": speaker, "score": 0.8, "verdict": "SPEECH",
+             "words": words, "addressed_to": addressed_to}]
+
+
+def test_daemon_lock_in_keeps_partner_and_switch_by_wake_word(monkeypatch):
+    import voice_registry as vr
+    w1 = _heard("hey jordan, what do you think?", addressed_to=vr.wake_routes("hey jordan, what do you think?", {"agents": {"jordan": {"wake": ["jordan"]}}}))
+    w2 = _heard("and what about the kettle?")
+    w3 = _heard("hey alex, your turn", addressed_to="alex")
+    stats, asked, rendered = _run_daemon(monkeypatch, [w1, w2, w3], ["first answer here", "second answer here", "third answer here"])
+    # w1 wake->jordan, w2 no wake->stays jordan, w3 wake->alex
+    assert asked == ["jordan", "jordan", "alex"], asked
+    assert stats["answered"] == 3 and stats["windows"] == 3
+    assert rendered[0][1] == "jordan" and rendered[2][1] == "alex"
+
+
+def test_daemon_skips_a_duplicate_utterance(monkeypatch):
+    w1 = _heard("hey jordan, what do you think?", addressed_to="jordan")
+    w2 = _heard("Hey Jordan, what do you think?")
+    stats, asked, _ = _run_daemon(monkeypatch, [w1, w2], ["answer one", "answer two"])
+    assert asked == ["jordan"]
+    assert stats["skipped_duplicate"] == 1
+
+
+def test_daemon_skips_echo_of_its_own_answer(monkeypatch):
+    w1 = _heard("hey jordan, what do you think?", addressed_to="jordan")
+    # window 2 is the room mic hearing our own spoken answer (a fragment of it)
+    w2 = _heard("hey alex kettle is on the counter")
+    stats, asked, _ = _run_daemon(monkeypatch, [w1, w2], ["Hey Alex, kettle is on the counter and 30 is ready."])
+    assert asked == ["jordan"]
+    assert stats["skipped_echo"] == 1
+
+
+def test_daemon_without_a_wake_word_waits_for_one(monkeypatch):
+    w1 = _heard("the kettle is on the counter.")
+    stats, asked, _ = _run_daemon(monkeypatch, [w1], ["unused"])
+    assert asked == [] and stats["heard"] == 1
+
+
+def test_daemon_collapses_overlapping_segments_of_one_utterance(monkeypatch):
+    # the live 2026-12-14 window: two overlapping rows for the same spoken line
+    w1 = [
+        {"start_s": 0.0, "end_s": 1.5, "speaker": None, "score": 0.558, "verdict": "SPEECH",
+         "words": "Hey Jordan.", "addressed_to": "jordan"},
+        {"start_s": 0.75, "end_s": 3.0, "speaker": "alex", "score": 0.675, "verdict": "SPEECH",
+         "words": "Hey Jordan, what do you think about the kettle?", "addressed_to": "jordan"},
+    ]
+    stats, asked, _ = _run_daemon(monkeypatch, [w1], ["one answer only"])
+    assert asked == ["jordan"], asked
+    assert stats["answered"] == 1
+
+
+def test_collapse_overlapping_keeps_the_fuller_sentence():
+    rows = [
+        {"start_s": 0.0, "end_s": 1.5, "words": "hey jordan", "speaker": None},
+        {"start_s": 0.75, "end_s": 3.0, "words": "hey jordan what do you think about the kettle", "speaker": "alex"},
+    ]
+    out = ul.collapse_overlapping(rows)
+    assert len(out) == 1 and out[0]["speaker"] == "alex"
+
+
+def test_collapse_overlapping_keeps_distinct_utterances_that_merely_overlap():
+    rows = [
+        {"start_s": 0.0, "end_s": 2.0, "words": "turn off the lights", "speaker": "alex"},
+        {"start_s": 1.5, "end_s": 3.5, "words": "what time is it now", "speaker": "jordan"},
+    ]
+    out = ul.collapse_overlapping(rows)
+    assert len(out) == 2
+
+
+def test_daemon_removes_its_window_wav(monkeypatch):
+    import voice_registry as vr
+    import audible_exchange as ax
+    from pathlib import Path
+    created = []
+
+    def fake_record(src, sec, out):
+        Path(out).write_bytes(b"audio" * 100)
+        created.append(Path(out))
+        return out
+
+    monkeypatch.setattr(vr, "load_or_enroll", lambda *a, **k: {"agents": {"alex": {}, "jordan": {}}})
+    monkeypatch.setattr(ul, "record", fake_record)
+    monkeypatch.setattr(ul, "listen_file", lambda wav, reg: [])
+    ul.serve(seconds=1, max_windows=2)
+    assert created and not any(p.exists() for p in created)
+
+
+def test_text_only_reply_is_not_echo_suppressed(monkeypatch):
+    w1 = _heard("hey jordan, what should I do?", addressed_to="jordan")
+    w2 = _heard("pour now")
+    # serve with speak_replies=False: "pour now" is a fragment of the text-only answer but was never played
+    import itertools
+    import voice_registry as vr
+    import audible_exchange as ax
+    monkeypatch.setattr(vr, "load_or_enroll", lambda *a, **k: {"agents": {"alex": {}, "jordan": {}}})
+    monkeypatch.setattr(ul, "record", lambda src, sec, out: out)
+    rows_it = itertools.cycle([w1, w2])
+    monkeypatch.setattr(ul, "listen_file", lambda wav, reg: next(rows_it))
+    asked = []
+    ans_it = itertools.cycle(["please pour now", "ok pouring"])
+    monkeypatch.setattr(ax, "ask_agent", lambda t, text, **k: (asked.append(t) or (next(ans_it), None)))
+    monkeypatch.setattr(ax, "build_context", lambda *a, **k: "ctx")
+    stats = ul.serve(seconds=1, max_windows=2, speak_replies=False)
+    # w2 "pour now" is answered by the locked partner (not skipped as an echo of the unplayed text answer)
+    assert asked == ["jordan", "jordan"], asked
+    assert stats["skipped_echo"] == 0
