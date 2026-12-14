@@ -1,0 +1,98 @@
+"""Item 446: speaker diarization decision logic and wake-word routing."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import voice_registry as vr
+
+
+def test_decide_names_the_clear_best_speaker():
+    d = vr.decide({"alex": 0.723, "jordan": 0.407})
+    assert d["speaker"] == "alex" and d["reason"] == "ok"
+
+
+def test_decide_rejects_a_voice_under_the_floor():
+    # unregistered embry voice measured through the room at 0.542
+    d = vr.decide({"alex": 0.534, "jordan": 0.542})
+    assert d["speaker"] is None
+    assert "under min_score" in d["reason"] or "ambiguous" in d["reason"]
+
+
+def test_decide_rejects_an_ambiguous_match():
+    d = vr.decide({"alex": 0.700, "jordan": 0.680})
+    assert d["speaker"] is None and "ambiguous" in d["reason"]
+
+
+def test_wake_routes_addresses_registered_agents():
+    reg = {"agents": {"alex": {"wake": ["hey alex", "alex"]}, "jordan": {"wake": ["hey jordan", "jordan"]}}}
+    assert vr.wake_routes("hey alex, what do you think", reg) == "alex"
+    assert vr.wake_routes("jordan, tell me", reg) == "jordan"
+    assert vr.wake_routes("the kettle is ready", reg) is None
+
+
+def test_decide_rejects_empty_and_non_finite_scores():
+    assert vr.decide({})["speaker"] is None
+    assert vr.decide({"alex": float("nan"), "jordan": 0.8})["speaker"] is None
+    assert vr.decide({"alex": float("inf"), "jordan": 0.8})["speaker"] is None
+
+
+def test_wake_routes_is_strict_like_the_loop():
+    reg = {"agents": {"alex": {"wake": ["hey alex", "alex"]}, "jordan": {"wake": ["hey jordan", "jordan"]}}}
+    assert vr.wake_routes("heyjordan", reg) is None
+    assert vr.wake_routes("Jordan is right", reg) is None
+    assert vr.wake_routes("I told alex about it", reg) is None
+
+
+def test_wake_match_accepts_the_punctuated_hello_the_live_run_used():
+    names = ["alex", "jordan"]
+    assert vr.wake_match("Hey Jordan.", names) == "jordan"
+    assert vr.wake_match("Hey, Alex, what do you think?", names) == "alex"
+    assert vr.wake_match("jordan, tell me", names) == "jordan"
+    assert vr.wake_match("Hey Jordan, T first sounds good", names) == "jordan"
+
+
+def test_diarize_file_uses_the_original_time_base_after_silence():
+    import numpy as np
+    import soundfile as sf
+    from pathlib import Path
+    ref = Path(__file__).resolve().parent.parent / "voices" / "alex_longworth.wav"
+    data, sr = sf.read(str(ref))
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    clip = data[: int(4 * sr)]
+    lead = np.zeros(int(3 * sr))
+    wav = Path("/tmp/diarize-timebase.wav")
+    sf.write(str(wav), np.concatenate([lead, clip]), sr)
+    segs = vr.diarize_file(wav)
+    assert segs, "expected at least one segment"
+    # the 0.75 s hop can start the first window up to 0.75 s before the clip's true start (3.0 s); the pre-fix bug
+    # (offsets in the silence-stripped waveform) reported ~0.0
+    assert segs[0]["start_s"] >= 2.0, f"silence prefix ignored: {segs[0]}"
+    assert segs[0]["speaker"] == "alex"
+
+
+def test_diarize_file_end_never_rounds_past_eof_on_a_short_clip():
+    import numpy as np
+    import soundfile as sf
+    # Deterministic 44.1 kHz, 44365-sample clip taken from a real voice (a sine tone is dropped by resemblyzer's
+    # preprocess_wav as non-speech, so it cannot exercise the window): 44365/44100 = 1.006009... s, whose 2-decimal
+    # rounding 1.01 exceeds EOF.
+    sr = 44100
+    n = 44365
+    ref = Path(__file__).resolve().parent.parent / "voices" / "alex_longworth.wav"
+    data, rsr = sf.read(str(ref))
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    if rsr != sr:
+        m = int(len(data) * sr / rsr)
+        data = np.interp(np.linspace(0, len(data) - 1, m), np.arange(len(data)), data)
+    clip = data[:n]
+    assert len(clip) == n
+    wav = Path("/tmp/diarize-short-44365.wav")
+    sf.write(str(wav), clip, sr)
+    info = sf.info(str(wav))
+    assert info.samplerate == 44100 and info.frames == n
+    eof = info.frames / info.samplerate
+    segs = vr.diarize_file(wav)
+    assert segs, "expected the partial window to produce a segment"
+    assert segs[-1]["end_s"] == eof, f"end {segs[-1]['end_s']} != EOF {eof}"

@@ -16490,6 +16490,96 @@ t
    Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
 
 
+449. [ ] LAND 445-448 (audible agent conversation) ONCE THE REVIEWER RETURNS A CLEAN VERDICT
+   Three reviewer passes FAILed and each defect was fixed (fail-closed ask/render/capture; expected-vs-observed speaker;
+   strict wake words incl. "Hey Jordan."; original-time-base diarization; fail-closed unified live mode; named
+   observed speaker without a voice map fails loudly). 34 tests pass (.venv python). Waiting on the receipt +
+   review_verdict capture, then: gh-land --reviewer-receipt <path> NEXT.md scripts/audible_exchange.py
+   scripts/voice_registry.py scripts/unified_listener.py tests/test_audible_exchange.py tests/test_voice_registry.py
+   tests/test_unified_listener.py
+
+448. [x] A LIVE ALEX-JORDAN CONVERSATION WITH A SPOKEN WAKE-WORD SWITCH
+   LIVE RUN 2026-12-14, /tmp/audible-1797260707/watch.jsonl (live watcher stopped for the run, .venv python, 3 turns):
+     turn 1 jordan (diarized jordan 0.679 margin 0.153) -> "hey alex, let's pour the tea first and then go through your
+       AC-6(2) question."   transcript heard by the lane: "Hey Alex, let's pour the tea first ..." -> wake word names alex
+     turn 2 target alex (diarized alex 0.742 margin 0.331) -> "hey jordan, tea first sounds good ..." -> wake word
+       names jordan
+     turn 3 target jordan (diarized jordan 0.685 margin 0.198) -> answers alex again.
+   So the partner really switches on a spoken wake word heard through the mic (not just unit-tested): jordan -> alex ->
+   jordan, each answer voiced in its own registered voice, transcribed, diarized, and carried in context.
+   Context prompt now tells each agent to start with "hey <name>," to hand the conversation to that agent.
+   Suite: .venv pytest tests/test_audible_exchange.py 21 passed.
+   NOTE: the agents drifted into an AC-6(2) topic (from their own conversation context); that is agent content, not a
+   lane defect. Transcripts are ASR of the spoken line and truncate slightly at the 1.5 s diarization window edge.
+
+447. [x] UNIFIED LISTENER SERVICE - ONE PROCESS THAT REGISTERS AGENTS, WAKES THEM BY NAME, AND HOLDS THE CONVERSATION
+   scripts/unified_listener.py: ONE command that owns the ear - register agents (voice_registry enrols alex/jordan by
+   wake word + voice embedding), split a recording by speaker (resemblyzer windows, energy-gated, merged), transcribe
+   each turn, route a wake word ("hey <name>" / "<name>,") to that pi session through pi-intercom, speak the answer in
+   the agent's own voice, and carry the conversation history (compacted) across turns. File mode: --wav; live mic mode:
+   --live --seconds N --turns N.
+   LIVE EVIDENCE 2026-12-14 (live watcher stopped; listener recorded 9 s from the Jabra mic at 44.1 kHz while
+   /tmp/p447_alex_call.wav, alex's voice saying "Hey Jordan, what do you think about the kettle?", played from the Anker
+   speaker):
+     {"heard": {"start_s": 0.0, "end_s": 1.5, "speaker": "alex", "score": 0.669, "words": "Hey Jordan.",
+                "addressed_to": "jordan"}}
+     {"answer": {"answer_from": "jordan", "text": "Hey Alex, good to hear from you. What can I help you with?"}}
+   TWO-SPEAKER FILE PROOF (/tmp/p447_two_speakers.wav = alex line + 1 s gap + jordan line):
+     0.0-3.0 alex score 0.78 "The kettle is on the counter and 30 is ready."
+     2.25-5.25 jordan score 0.88
+   FIX FOUND ON THE WAY: faster-whisper's PyAV decode fails on parec's 16 kHz wav here (PatchWelcomeError); 44.1 kHz
+   (the rate the watcher's captures already use) transcribes cleanly - record() now captures at 44.1 kHz.
+   TESTS: tests/test_unified_listener.py + test_voice_registry.py + test_audible_exchange.py -> 18 passed.
+   LIMITS: the live heard segment was only 1.5 s ("Hey Jordan.", not the whole sentence) - diarize_file windows are
+   1.5 s with 0.75 s hop and only the first window survived the decision; a live wake word switches the addressee in
+   the loop, but a full spoken switch between alex and jordan across two live agents (with both answering in turn) was
+   not run - jordan answered the alex-voiced call once. The listener does not yet run as a background daemon.
+
+446. [x] DIARIZATION + A UNIFIED LISTENER THAT REGISTERS EACH AGENT - WHO IS IN THE CONVERSATION
+   WHAT SHIPPED: scripts/voice_registry.py registers each agent with wake words AND a voice (resemblyzer embedding of its
+   voice reference clip: alex -> voices/alex_longworth.wav, jordan -> voices/jordan_osmanski.wav), and identifies the
+   speaker of a captured reply by cosine similarity with a score floor and a margin (unknown stays unknown, never forced
+   onto the nearest agent). audible_exchange.py now speaks each agent in ITS OWN registered voice (VOICE_OF; an
+   unregistered agent fails loudly instead of being voiced as embry), crops the reply segment from the capture and
+   diarizes it, and keeps EXPECTED partner vs OBSERVED speaker separate.
+   CALIBRATION 2026-12-14 (through the speaker -> room -> mic path, /tmp/p446): alex 0.723 (margin 0.316), jordan 0.652
+   (margin 0.228), unregistered embry 0.542 (margin 0.008, rejected). MIN_SCORE 0.62, MIN_MARGIN 0.06. Direct-file
+   scores were higher (alex 0.897, jordan 0.877, embry unknown 0.636) - the room path loses level/quality, which is why
+   the floor is calibrated through the room.
+   LIVE PROOF 2026-12-14, /tmp/audible-1797260306/watch.jsonl (loop, .venv python, one turn with jordan):
+     jordan says: "Yes, the kettle is on the counter and thirty is ready. I'll leave it to steep a moment."
+     diarized speaker: jordan (score 0.686, margin 0.226) | expected jordan
+     transcript: 'Yes, the kettle is on the counter and 30 is ready.'
+   TESTS: tests/test_voice_registry.py + tests/test_audible_exchange.py -> 17 passed (.venv python).
+   ALSO FIXED FROM THE 445 REVIEW (FAIL receipt /tmp/chatterbox-445-receipt.json): ask_agent/render_line failures now
+   end the loop non-zero and never promote an error payload to dialogue; missing venv fails loudly; fresh-capture rows
+   are correlated per turn; --budget is passed into build_context; the heard transcript enters the context; wake words
+   require a greeting or a comma ("Jordan is right" / "heyjordan" are not wake words); compact_history emits a marker.
+   REMAINING: a UNIFIED RealtimeSTT listener service (one process that registers all agents and routes "hey <name>" to
+   their pi session) is still unbuilt - today the watcher transcribes and audible_exchange routes; the voice registry is
+   the enrollment half. A live spoken "hey jordan" switch (routing from a wake word in the captured transcript) was not
+   exercised live - only by unit test.
+
+445. [x] AUDIBLE TURN LOOP - SPEAK, LISTEN, TRANSCRIBE, ROUTE BY WAKE WORD, REPLY
+   scripts/audible_exchange.py: the incoming line is rendered (chatterbox-speak, +12 dB) and played on the watched Jabra
+   sink (the watcher opens a session and the prompt clip is accepted via CHATTERBOX_PROMPT_MEDIA=audible-in.wav); the
+   addressed agent's answer is rendered BEFORE playback and played from the unwatched Anker speaker inside the 8 s reply
+   window; the watcher (venv interpreter - system python3 has no faster_whisper) transcribes it, a "hey <name>" /
+   "<name>," wake word routes the utterance via the pi-intercom CLI, LOCK-IN keeps the conversation with that agent
+   until another wake word names someone else, and the history is carried in context and compacted (character budget,
+   oldest turns dropped). Agents are told they have their normal tools and skills ($brave-search).
+   LIVE EVIDENCE 2026-12-14, /tmp/audible-1797259547/watch.jsonl, two turns with jordan:
+     turn 1: prompt 'The kettle is on the counter and 30 is ready.' -> jordan: 'Sure, the kettle is on the counter and
+             30 is ready.' -> reply_measured playbacks 1 span 2.563, verdict SPEECH words exact.
+     turn 2: no wake word -> lock-in to jordan -> heard 'The kettle is on and 30 is ready. Nothing else for me to do until
+             someone pours.' -> reply_measured span 3.417, verdict SPEECH words exact.
+   Named-agent wake matching unit-tested (tests/test_audible_exchange.py 4 passed both interpreters).
+   KNOWN LIMITS: alex did not answer in this loop (provider 429 on anthropic/claude-opus-5-5, and one 240 s ask timeout);
+   acl not exercised live. Wake-word routing was exercised by unit test, not by a live spoken 'hey alex' turn.
+   DIARIZATION (Graham): the lane has no speaker identity - who is in the room is inferred by wake word / lock-in and
+   the sink a playback came from, not by voice. A unified RealtimeSTT service with per-agent speaker registration is
+   the next item; WhisperLive and pyannote embeddings are the local options (web_search 2026-12-14).
+
 444. [x] ANOTHER AGENT CAN AUDIBLY ANSWER THE PROMPT - PROVEN WITH THE JORDAN SESSION (a human is still the only human)
    WHY: Graham: agents should be able to audibly listen and respond to each other, each addressable by a wake word
    ("hey, Alex"). This is the capability test: a real pi session replies, its line is spoken into the room, and the lane
