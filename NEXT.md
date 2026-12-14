@@ -1,16 +1,53 @@
-452. [ ] DURABLE AUDIBLE CONVERSATION CONTEXT VIA MEMORY agent_conversations ENDPOINT
-   WHY (Graham 2026-12-14): the audible exchanges keep history only in-process (audible_exchange.py / unified_listener.py
-   build_context(history)); every run or daemon restart starts empty. $memory has agent_conversations (measured
-   2026-12-14: /count -> 33,012 docs, fields session_id/turn_id/sender/text, plus conversation_compactions) and routes
-   /agent-conversations/turn, /session-close, /archive-session, /exchange; no simple read-back endpoint and no audible
-   turn shape.
-   ACTION TAKEN: messaged the memory pi session (01a1ad5c) to create/confirm a straightforward pair - APPEND TURN
-   (session_id, speaker, text, turn_id, ts) and READ RECENT TURNS (session_id, limit/since) - or to tell me the minimal
-   payload for /agent-conversations/turn + a read route. Chatterbox will call it over HTTP (httpx), never write Arango
-   directly. Then: seed the daemon's history from memory on start, write each heard/answer turn, and let the existing
-   rolling compaction (context_budget_tokens/max_turns) replace the local char-budget compaction.
-   ALSO CORRECT THE RECORD: the 448 live run WAS multi-turn with prior turns in build_context (alex turn 2 referenced
-   "tea first" from jordan turn 1; jordan turn 3 referenced AC-6(2) from alex turn 2) - but in-process only, lost at exit.
+454. [ ] PERSONA MEMORY INJECTION INTO AUDIBLE CONTEXT + DELIVERY (tone/intensity/sfx/volume) + ON-DEMAND MEMORY
+   REQUIREMENT (Graham 2026-12-14): relevant persona memories must be injected into the audible conversation context -
+   e.g. the cat's name, the speaker's favorite tea, what happened the last time the cat knocked over the kettle (a vet
+   trip? did alex and/or jordan get scalded?). They are graph nodes in memory reachable by multi-hop graph traversal,
+   and missing memories must be CREATED ON DEMAND when the conversation needs them and added to persona memory the way
+   $persona-dream does (provenance-bound persona-memory deltas). These memories drive the arc's facts and the DELIVERY:
+   emotional tone, intensity, sfx and volume, which chatterbox-speak can set.
+   MEASURED TODAY: /recall persona_memory tags persona:alex q "cat knocked over kettle / name of the cat" -> found False,
+   items 0. No alex/jordan persona memories exist yet; audible_exchange.build_context injects only the turn history
+   (now also memory agent_conversations turns, item 452) and calls chatterbox-speak as `speak --voice <v> --text <t>
+   --no-play` with NO --tone/--intensity/--exaggeration/--arc/--context/--pace and a fixed +12 dB gain.
+   CHATTERBOX-SPEAK Knobs that exist (speak --help): --tone (calibrated tone, e.g. careful_concerned, firm_boundary),
+   --intensity low|medium|high (0.3/0.6/0.9), --exaggeration (audible emotion on turbo), --arc / --arc-input
+   (conversation arc), --context (grounding note), --pace, --planned-pauses, --analyze, --engine turbo|indextts.
+   PLAN: (1) per turn, a question-shaped /recall over persona_memory + persona_memory_edges / tom_edges /
+   persona_entity_edges with tags persona:alex / persona:jordan (multi-hop), inject provenance-bound items into
+   build_context; (2) on-demand creation: when the turn references a detail absent from memory, write it (owner- or
+   agent-confirmed) as a persona_memory doc with persona tag + provenance, the persona-dream memory-write shape;
+   (3) map the recalled affect to chatterbox-speak delivery (--tone/--intensity/--exaggeration/--arc/--context) and a
+   per-line playback volume/sfx instead of the fixed +12 dB. Needs owner agreement on on-demand write policy.
+
+452. [x] DURABLE AUDIBLE CONVERSATION CONTEXT VIA MEMORY agent_conversations ENDPOINT
+   memory session (01a1ad5c, intercom c3e099d1): APPEND = POST /agent-conversations/turn (exists); READ-BACK
+   GET /agent-conversations/turns is in review (404 today) - until deployed, POST /list filters{"session_id"}.
+   scripts/audible_memory.py + unified_listener.serve(--session-id): seed history from read_turns, append heard+answer
+   turns (HTTP only). LIVE: probe append -> {'ok': True, 'stored': 1}; daemon run --session-id audible-live-20261214b
+   heard alex "Jordan, what do you think about the cat?" (0.685) -> jordan answered -> read-back listed heard+answer
+   turns (source "list").
+   REVIEW FIXES (first 452 review FAILed): oversized text (>4000) is REJECTED not truncated; `stored` must be a real int
+   (true/1.0 rejected); transport/JSON errors wrapped as RuntimeError; read_turns fails closed on a 200 without a turns
+   list and does not fall back on unexpected statuses; per-run unique turn id (uuid) instead of epoch seconds.
+   TESTS: tests/test_audible_memory.py + the rest -> 61 passed.
+   KNOWN: GET /agent-conversations/turns not deployed yet (fallback in use).
+
+453. [ ] EMOTION TAGS HEARD IN THE AUDIBLE CONVERSATION + A CONVERSATION ARC
+   WHY (Graham 2026-12-14): "why are we not hearing injected emotion tags as part of the responses in accordance to
+   $chatterbox-speak" and "the conversation needs to have enough turns for a conversation arc".
+   WHAT WAS WRONG: build_context told agents "plain text" and never mentioned the chatterbox-speak tag contract, so
+   agents emitted no tags. Renderer check: `speak --voice jordan --text 'hey alex, [chuckle] that is funny'` ->
+   tags_interpreted TRUE (Turbo accepts singular event tags [laugh][chuckle][sigh][gasp][surprised][angry][sarcastic]
+   [happy] + pause tags; plural tags are v3-only and speak as literal text). FIX: build_context now describes the tag
+   contract (sparingly, at most one, reference references/emotion-tags-and-pauses.md) and says the conversation is an
+   arc of several turns; audible_exchange --turns default 2 -> 6.
+   LIVE 6-TURN ARC 2026-12-14 (audible_exchange --first jordan --turns 6): all 6 turns stayed on jordan and ZERO tags
+   were emitted. Causes found: jordan's spoken "hey alex, let's pour the tea..." was transcribed by ASR as "Hey, Ellen."
+   (wake word lost -> lock-in never switched); later "Alex, shall we pour?" is mid-sentence (not a leading wake word);
+   first two reply crops diarized None (scores 0.563 / 0.440). So: tags not heard because none were in the text, and the
+   arc was one-voice because the wake word did not survive ASR - both open.
+   NEXT: test whether the agents emit tags when prompted more directly; make the hand-over robust to ASR (e.g. name
+   anywhere in the sentence, or a stronger prompt such as 'start with hey alex,'); re-run a >=6-turn two-voice arc.
 
 451. [x] UNIFIED LISTENER BACKGROUND DAEMON - ALWAYS LISTENING, CONVERSATION STATE ACROSS WINDOWS
    scripts/unified_listener.py: serve() + `--daemon [--max-windows N] [--state ledger.jsonl]` runs window after window:
