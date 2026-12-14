@@ -16490,6 +16490,32 @@ t
    Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
 
 
+444. [x] ANOTHER AGENT CAN AUDIBLY ANSWER THE PROMPT - PROVEN WITH THE JORDAN SESSION (a human is still the only human)
+   WHY: Graham: agents should be able to audibly listen and respond to each other, each addressable by a wake word
+   ("hey, Alex"). This is the capability test: a real pi session replies, its line is spoken into the room, and the lane
+   hears and transcribes it.
+   WHAT RAN 2026-12-14 (live unit stopped during the exchange, scratch log /tmp/p444b/scratch.jsonl):
+     1. alex (01a1c620) asked via intercom -> could not answer: provider 429 on anthropic/claude-opus-5-5 (rate limit).
+     2. jordan (01a1c622, orchestrator) answered: "The kettle is on the counter and everything is ready."
+     3. that line rendered through chatterbox-speak (voice embry, chatterbox_turbo, 2.72 s,
+        outputs/1797258313-chatterbox-speak-f17fb3dd764548dd8d015051760b20ad/audio.wav)
+     4. prompt played on the Jabra sink (watched); jordan's line played from the ANKER speaker (unwatched sink, so it is a
+        voice in the room, not a counted playback); watcher on the Jabra mic.
+   RESULT - THE LANE HEARD AND TRANSCRIBED IT, BUT ONLY AT +12 dB:
+       normal level : no_audible_speech - reply window rms 0.0021, "voiced run after playback end was only 0.00s"
+                       (the detector's gate did not open; espeak in item 443 was 0.0116 rms and did)
+       +12 dB       : reply_measured  playbacks 1  span 2.607  reply rms 0.01284  start 4.34  dur 2.32
+                       word_check: SPEECH  "The kettle is on the counter and everything is ready."   (exact)
+   SO: agent-to-agent audible exchange WORKS end to end - session -> intercom -> TTS -> speaker -> mic -> detector -> ASR
+   -> transcript. The sharp edge is DETECTOR SENSITIVITY, not the concept: a chatterbox_turbo reply at normal playback
+   volume fell under the voiced-run gate. Raising the voice/volume (or lowering the gate on evidence) is the next
+   engineering question, not a blocker to the path.
+   DESIGN DIRECTION (not built, recorded because it is the point): each agent registers a wake word; a unified
+   RealtimeSTT listener transcribes the room, matches "hey <name>", and routes the utterance to that pi session via
+   intercom, whose reply is rendered by chatterbox-speak and played - so agents converse audibly and the lane's capture is
+   the shared ear. Wake routing is the missing layer; the speak/listen legs are now demonstrated.
+   NOT A HUMAN REPLY: this is an agent voice, synthetic, in a scratch log; usable human replies remain 0.
+
 443. [x] THE REPLY LEG FIRES FOR A VOICE IN THE ROOM - PROVEN WITH A SYNTHETIC VOICE (NOT A HUMAN REPLY)
    WHY THIS ITEM EXISTS: every reply_measured row this lane ever produced had been either bleed or a misclassification, so
    the detector had never been shown to fire for an actual VOICE in the room. Graham pointed out the reply leg could be
