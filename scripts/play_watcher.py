@@ -461,6 +461,47 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float) -> bool:
 # never measure a reply. The synthesizer's stream is not a prompt playback, so it is not counted.
 _SYNTHESIZER_APPS = {"espeak-ng", "espeak", "espeak-ng.exe"}
 
+# Item 442: which applications count as THIS LANE playing its prompt. Measured 2026-12-12/13: no row recorded the playing
+# app, so a video the operator watched was indistinguishable from our prompt and its dialogue was classified as a reply
+# on three live rows. The default is the name this lane's own tooling sets (item 416: drill and entry mark their stream
+# "chatterbox-drill"); the env var exists so a different player can be added without editing code, and an empty value
+# restores the old count-everything behaviour explicitly rather than by accident.
+PROMPT_APPS = {"chatterbox-drill"} | {
+    a.strip().lower() for a in (os.environ.get("CHATTERBOX_PROMPT_APPS") or "").split(",") if a.strip()
+}
+# Item 442, MEASURED: `application.name` is NOT a usable discriminator here - paplay reports "paplay" whatever
+# PULSE_PROP_application.name is set to (measured 2026-12-13: with PULSE_PROP=firefox and =chatterbox-drill both streams
+# read application.name = "paplay"). An app allowlist would therefore have refused the lane's OWN prompt. What does
+# distinguish them is `media.name`, which carries the file being played ("/tmp/espeak_probe.wav" versus the stored prompt
+# clip). So the prompt test is: the stream's media.name must name the prompt clip this lane ships. Anything else that can
+# be resolved is someone else's audio.
+PROMPT_CLIP_NAMES = {"prompt.wav"} | {
+    n.strip().lower() for n in (os.environ.get("CHATTERBOX_PROMPT_MEDIA") or "").split(",") if n.strip()
+}
+
+
+def prompt_app_decision(app: str | None, media_name: str | None = None) -> str:
+    """Item 442: is the stream that opened this session OUR prompt, someone else's audio, or unknown?
+
+    unknown -> "count": a stream whose identity cannot be read is still counted, because refusing unreadable evidence
+    would silently stop measuring real prompt playbacks. Resolvable and matching the lane's prompt clip, or its app
+    allowlist -> "count". Resolvable and matching neither -> "not_the_prompt": a video the operator is watching is not a
+    reaction to our prompt, and its dialogue must not be counted as one.
+    """
+    if media_name:
+        base = str(media_name).strip().rsplit("/", 1)[-1].lower()
+        if base in PROMPT_CLIP_NAMES:
+            return "count"
+    if app and str(app).strip().lower() in PROMPT_APPS:
+        return "count"
+    if media_name or app:
+        return "not_the_prompt"
+    # Item 442 (review finding): an UNIDENTIFIABLE stream must not be able to become a human reply. It is its own class,
+    # so it is neither counted as a reaction nor silently dropped - the row exists, is visible in the could-not-measure
+    # split, and says the stream could not be identified. Counting it (the first draft) codified exactly the hole the
+    # item was opened to close: a media player that publishes no media.name would have been scored as a reply.
+    return "unidentified"
+
 
 def forced_unresolved_scope(value: str | None) -> str:
     """Which sessions the item-423 test hook applies to: "first", "all", or "none" (item 423 follow-up).
@@ -507,6 +548,23 @@ def _capture_seconds(path) -> float:
             return w.getnframes() / w.getframerate()
     except Exception:
         return float("nan")
+
+
+def _media_name_for_input(input_id: str) -> str | None:
+    """Item 442: the `media.name` of a sink-input - the file/stream it is playing. This, not application.name, is what
+    separates this lane's prompt from other audio on the same sink (paplay reports "paplay" for everything)."""
+    try:
+        q = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    current = None
+    for line in q.stdout.splitlines():
+        t = line.strip()
+        if t.startswith("Sink Input #"):
+            current = t.split("#", 1)[1].strip()
+        elif current == str(input_id) and t.startswith("media.name ="):
+            return t.split("=", 1)[1].strip().strip('"') or None
+    return None
 
 
 def _app_for_input(input_id: str) -> str | None:
@@ -585,6 +643,20 @@ def should_split_session(capture_open: bool, in_reply_window: bool, new_input: s
     return bool(capture_open and in_reply_window and new_input)
 
 
+def _session_class(prompt_decision: str, reaction_present: bool, covered: int) -> str:
+    """Item 442: the class for a session, given what opened it.
+
+    not_the_prompt -> unmeasurable_not_the_prompt (someone else's audio: never a reaction to our prompt)
+    unidentified   -> unmeasurable_unidentified_stream (fail-closed: an unidentifiable stream is not a human reply)
+    count          -> the ordinary classification
+    """
+    if prompt_decision == "not_the_prompt":
+        return "unmeasurable_not_the_prompt"
+    if prompt_decision == "unidentified":
+        return "unmeasurable_unidentified_stream"
+    return classify(reaction_present, covered, False)
+
+
 def _short_span_reason(end_s: float, cap, span_rms: float | None, post_rms: float | None,
                        interp: str) -> str:
     """Item 439: state what the audio supports, never a bare cause. Both levels are quoted so a reader can check the
@@ -624,6 +696,8 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
     # the captures were 10.2 s long while the rows claimed the recorder started after the stream. That mislabelled 61
     # sessions of the day as unmeasurable_invalid_span when the recorder had in fact captured the whole prompt.
     counted_inputs: set[str] = set()
+    session_app: str | None = None      # item 442: the app that opened the current session
+    session_media: str | None = None    # item 442: the media.name that opened it (the real discriminator)
     watched_sink = _watched_sink(sink)
     ignored_playbacks = 0
     unfiltered = 0
@@ -704,7 +778,8 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
         record = {"schema": "chatterbox.play_watch.v1", "attempt": attempts,
                   "capture": str(cap.path), "playbacks_in_session": covered, "ended_by": ended_by,
                   "beat_interval_s": HEARTBEAT_S,
-                  "playback_sink": watched_sink,
+                  "playback_sink": watched_sink, "playback_app": session_app,
+                  "playback_media": session_media,
                   **({"rehearsal": True} if os.environ.get("CHATTERBOX_REHEARSAL") else {}),
                   # Item 411: a session the operator caused (a test playback, a drill, a rig probe) is not the room's
                   # behaviour. Marked at creation so the receipt can report live-only numbers beside the totals.
@@ -712,7 +787,8 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                   "playback_end_s": round(end_s, 3), "rig_latency_s": latency_s,
                   **cap.clock_facts(),
                   "reaction_present": result["reaction_present"],
-                  "reply_classification": classify(result["reaction_present"], covered, False),
+                  "reply_classification": _session_class(
+                      prompt_app_decision(session_app, session_media), result["reaction_present"], covered),
                   "refusal_code": result.get("refusal_code"),
                   "reason": result.get("reason"), "gap_s": result.get("gap_s"),
                   "reply": result.get("reply"), "turn_id": turn_id, "at": _now()}
@@ -801,6 +877,8 @@ def watch(source: str, window_s: float, once: bool, latency_s: float, turn_id: s
                             playbacks_observed += 1
                             if capture is None:
                                 attempts += 1
+                                session_app = app          # item 442: who opened this session
+                                session_media = _media_name_for_input(inp) if inp else None
                                 capture = Capture(source, run_dir / f"capture-{attempts:02d}.wav")
                                 _ACTIVE["capture"] = capture
                                 in_session = 0
@@ -1007,8 +1085,14 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             return str(r["reply_classification"])
         if r.get("invalid_playback_span"):
             return "unmeasurable_invalid_span"
+        # Item 442: the stream that opened this session was not our prompt (a video on the same sink). Its dialogue is
+        # not a reaction to our prompt, so it is its own named class rather than silence or a rig fault.
+        if r.get("reply_classification") == "unmeasurable_not_the_prompt":
+            return "unmeasurable_not_the_prompt"
         if r.get("reaction_present"):
             return "reply_measured"
+        if r.get("reply_classification") == "unmeasurable_rig_audio_joined":
+            return "unmeasurable_rig_audio_joined"
         return "unclassified"
 
     classes: dict[str, int] = {}
@@ -1023,8 +1107,9 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
     no_speech = classes.get("no_audible_speech", 0)
     rig_joined = classes.get("unmeasurable_rig_audio_joined", 0)
     invalid_span = classes.get("unmeasurable_invalid_span", 0)
+    not_the_prompt = classes.get("unmeasurable_not_the_prompt", 0)      # item 442
     measurable = reply_measured + no_speech          # both mean "a reply could have been measured here"
-    unmeasurable = rig_joined + invalid_span
+    unmeasurable = rig_joined + invalid_span + not_the_prompt
 
     capture_rate = {
         "value": round(attempts / playbacks, 3) if playbacks else None,
@@ -1431,6 +1516,7 @@ def report(log_path: pathlib.Path, since: str | None = None) -> int:
             "no_audible_speech": no_speech,
             "unmeasurable_rig_audio_joined": rig_joined,
             "unmeasurable_invalid_span": invalid_span,
+            "unmeasurable_not_the_prompt": not_the_prompt,
             "unclassified": unclassified,
             "detector_refusals": refused,
             # Item 405: an energy candidate that no words and no voice-like periodicity could support.

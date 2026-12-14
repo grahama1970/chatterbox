@@ -165,7 +165,11 @@ def run_report(log: pathlib.Path, since: str | None = None) -> tuple[dict, str]:
 # about the INSTRUMENT. Lumping them together let a broken rig read as human silence, which is the confusion that has
 # kept this lane from knowing whether it has ever measured anything.
 _COULD_MEASURE = {"reply_measured", "no_audible_speech", "unmeasurable_no_words"}
-_COULD_NOT_MEASURE = {"unmeasurable_rig_audio_joined", "unmeasurable_invalid_span"}
+# Item 442: `unmeasurable_not_the_prompt` is a session that could not measure a REACTION TO OUR PROMPT because the stream
+# that opened it was someone else's audio (a video on the same sink). It belongs in the could-not-measure split with its
+# own named reason - it is not a silent room and not a rig fault.
+_COULD_NOT_MEASURE = {"unmeasurable_rig_audio_joined", "unmeasurable_invalid_span", "unmeasurable_not_the_prompt",
+                      "unmeasurable_unidentified_stream"}
 PROMPT_MIN_S = 0.0   # item 425: half the prompt clip's duration; 0.0 means the criterion could not be derived
 _NOT_A_SESSION = {"heartbeat", "mechanism_started", "annotation", "retraction", "drill_invoked", "drill_refused_rig",
                   "playback_ignored"}
@@ -241,6 +245,11 @@ def measurability(log: pathlib.Path, since: str | None = None) -> dict:
             why = str(r.get("reason") or cls)
             if "playbacks_in_session" in str(why) or (r.get("playbacks_in_session") or 0) > 1:
                 why = "the prompt merged with another playback (playbacks_in_session > 1)"
+            elif str(why) == "unmeasurable_not_the_prompt" or cls == "unmeasurable_not_the_prompt":
+                app = r.get("playback_app")
+                media = r.get("playback_media")
+                why = (f"the stream that opened the session was not this lane's prompt "
+                       f"(app {app or 'unknown'}, media {media or 'unknown'})")
             elif str(why).startswith("playback span"):
                 # one key per CAUSE, not per millisecond: a summary with 60 near-identical keys cannot be read
                 why = "the recorded playback span was too short to measure (the recorder started after the stream)"
@@ -298,6 +307,7 @@ def soundness(report: dict) -> dict:
     # report can emit must be in the sum, or the sum is an alarm that fires on correct behaviour.
     classified = sum(int(counts.get(k) or 0) for k in
                      ("reply_measured", "no_audible_speech", "unmeasurable_rig_audio_joined",
+                     "unmeasurable_not_the_prompt", "unmeasurable_unidentified_stream",
                       "unmeasurable_invalid_span", "unmeasurable_no_words", "unclassified"))
     rows = int(counts.get("rows") or 0)
     if classified != rows:

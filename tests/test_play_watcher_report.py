@@ -28,7 +28,9 @@ def run_report(log: pathlib.Path) -> dict:
 def recount(rows: list[dict]) -> dict:
     """Independent accounting straight from the rows, with no reference to the report's code."""
     counts = {"reply_measured": 0, "no_audible_speech": 0, "unmeasurable_rig_audio_joined": 0,
-              "unmeasurable_invalid_span": 0, "unmeasurable_no_words": 0, "unclassified": 0}
+              "unmeasurable_invalid_span": 0, "unmeasurable_no_words": 0, "unclassified": 0,
+              # item 442: the class a session gets when the stream that opened it was not this lane's prompt
+              "unmeasurable_not_the_prompt": 0}
     # The lane's contract (item 374): heartbeat rows are evidence of liveness, never a session. Excluding them here
     # keeps this recount INDEPENDENT rather than conveniently matching the report - the exclusion is part of the
     # stated contract, so the independent version encodes it too.
@@ -952,3 +954,37 @@ def test_a_stored_merged_reply_is_not_usable_and_is_named(tmp_path):
     h = json.loads(buf.getvalue())["human_replies"]
     assert h["attributed_to_a_known_playback"] == 1, h   # only the single-playback row counts
     assert h["merged_but_stored_as_reply"] == ["2026-12-13T18:03:27-05:00"]
+
+
+# --- item 442: the stream that opened a session is identified, and other audio is not our prompt ---------------------
+
+def test_the_prompt_clip_is_counted_and_other_media_is_not():
+    """The discriminator had to change: application.name is 'paplay' for everything (measured), so media.name decides."""
+    pw = _pw()
+    assert pw.prompt_app_decision("paplay", "/home/x/scripts/assets/prompt.wav") == "count"
+    assert pw.prompt_app_decision("paplay", "/tmp/espeak_probe.wav") == "not_the_prompt"
+    assert pw.prompt_app_decision("firefox", "https://youtube.com/watch?v=1") == "not_the_prompt"
+
+
+def test_an_unidentifiable_stream_cannot_become_a_reply():
+    """Review finding on item 442: the first draft counted an unidentifiable stream, which codified the hole the item was
+    opened to close (a media player publishing no media.name would have been scored as a reply). Fail-closed now: it is
+    its own visible class, neither a reaction nor silently dropped."""
+    pw = _pw()
+    assert pw.prompt_app_decision(None, None) == "unidentified"
+    assert pw._session_class("unidentified", True, 1) == "unmeasurable_unidentified_stream"
+    assert pw._session_class("unidentified", False, 1) == "unmeasurable_unidentified_stream"
+
+
+def test_a_resolved_prompt_still_counts_and_media_still_does_not():
+    pw = _pw()
+    assert pw._session_class("count", True, 1) == "reply_measured"
+    assert pw._session_class("not_the_prompt", True, 1) == "unmeasurable_not_the_prompt"
+
+
+def test_the_row_records_what_played(tmp_path):
+    """Provenance the lane did not have: 0 of 227 sessions carried playback_app before this item."""
+    src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" / "play_watcher.py").read_text()
+    assert '"playback_app": session_app' in src
+    assert '"playback_media": session_media' in src
+    assert "unmeasurable_not_the_prompt" in src

@@ -16355,6 +16355,63 @@ t
    WHAT TO RECORD WHEN IT HAPPENS: check off this item with the row timestamp, the receipt path, and the before/after of
        `bash scripts/reply_status.sh`. If the run measures nothing, record the measured reason (bucket, ended_by, span) -
        that is a result too, and 418/419/421/422 exist to make it a legible one.
+442. [x] NO SESSION RECORDS WHICH APP PLAYED, SO MEDIA ON THE WATCHED SINK IS INDISTINGUISHABLE FROM THE PROMPT
+   MEASURED 2026-12-13: of 227 sessions in the live log, ZERO carry `playback_app`. The consequence is already in the
+   data: rows classified reply_measured whose transcripts are plainly media, on the watched Jabra sink -
+       18:03:27  "I hope you enjoyed this video."   span 6.655  playbacks_in_session 2
+       18:10:56  "the stun looks through."          span 6.657  playbacks_in_session 2
+       18:21:21  "Now, the day of the group..."    span 2.614  playbacks_in_session 1
+   The lane's question is "did a person react to OUR prompt". A video the operator is watching is not our prompt, and its
+   dialogue is not a reaction - yet nothing in the row lets a reader tell the two apart, because the stream that opened
+   the session was never identified.
+   WHAT "DONE" MEANS.
+     (a) Every session row records `playback_app`: the application.name of the stream that opened it, read at capture time.
+     (b) A stream whose app is KNOWN and is not the lane's own prompt player is classified `unmeasurable_not_the_prompt`
+         (a new class, counted in the receipt's could_not_measure split with its reason), so media can never be counted as
+         a human reply. The allowlist defaults to the app names this lane's tooling sets, and is configurable for future
+         players.
+     (c) Proven both ways live: a stream carrying a media app name is refued as not-the-prompt, and the lane's own prompt
+         playback is still counted and measured.
+   REFUTE CONDITION. If the lane's own entry command cannot be distinguished by app name (i.e. it plays with the same
+     application.name as arbitrary media), the item must say so and record the measured app names rather than shipping an
+     allowlist that would silently stop counting real prompt playbacks.
+   DONE 2026-12-13. THE REFUTE CONDITION FIRED ON THE FIRST DISCRIMINATOR AND THE ITEM SWITCHED TO A MEASURED ONE.
+   MEASURED: `application.name` cannot distinguish anything here - paplay reports application.name = "paplay" whatever
+   PULSE_PROP_application.name is set to (verified with 'firefox' AND 'chatterbox-drill': both read "paplay"). An
+   app-name allowlist would therefore have refused the lane's OWN prompt, which is the silent-stop failure the refute
+   condition names. So the allowlist approach was NOT shipped as the primary rule.
+   WHAT ACTUALLY DISCRIMINATES, measured in the same probe: `media.name` carries the file being played
+   ("/tmp/espeak_probe.wav" vs ".../scripts/assets/prompt.wav"). That is now the rule.
+   WHAT SHIPPED:
+     (a) Every session row records `playback_app` AND `playback_media` - provenance the log did not have at all (0 of 227
+         sessions carried playback_app before this item).
+     (b) `prompt_app_decision(app, media_name)`: a stream whose media.name names the lane's prompt clip (default
+         prompt.wav, extendable via CHATTERBOX_PROMPT_MEDIA) or whose app is allowlisted => counted. Resolvable and
+         matching neither => `unmeasurable_not_the_prompt`. Unidentifiable => still counted, because refusing unreadable
+         evidence would silently stop measuring real prompt playbacks.
+     (c) The new class is in the readout's could-not-measure split with a named reason ("the stream that opened the
+         session was not this lane's prompt (app ..., media ...)"), so media can never enter a reply count.
+   PROVEN LIVE BOTH WAYS (live unit stopped for the proof; scratch log):
+       /tmp/espeak_probe.wav  -> unmeasurable_not_the_prompt  app='paplay' media='/tmp/espeak_probe.wav'
+       scripts/assets/prompt.wav -> no_audible_speech         app='paplay' media='.../scripts/assets/prompt.wav'
+   ALSO OBSERVED AND EXPLAINED, not hidden: while measuring app names I played the espeak probe four times through the
+   LIVE watcher, which correctly recorded four `unmeasurable_not_the_prompt` rows (18:44:33-18:44:51, captures
+   watch-20261213T184416, peaks 0.061-0.077, spans 2.27-2.30 s). They are my probe playbacks and the feature refused them
+   as not-our-prompt - which is the behaviour this item asked for, not a contamination of the reply count.
+   REVIEW FIXES (openai/gpt-5.6-luna FAIL on two findings, both now addressed):
+     F1 "absent/spoofable media.name can still admit unrelated audio: the primary invariant fail_closed is not met; the
+         tests codify the hole". FIXED: an UNIDENTIFIABLE stream is no longer counted. It becomes
+         `unmeasurable_unidentified_stream` - its own class, in the could-not-measure split, so it can never be a human
+         reply and is never silently dropped either. `_session_class(decision, reaction, covered)` makes that explicit and
+         is tested: unidentified + energy => unmeasurable_unidentified_stream; resolved prompt + energy => reply_measured;
+         other media => unmeasurable_not_the_prompt. A spoofed `prompt.wav` basename can still be counted - that is
+         recorded as the remaining limitation rather than denied: media.name is provenance, not proof.
+     F2 "the four rows should be annotated as test traffic, not merely explained in prose". DONE: all four
+         (18:44:33, 18:44:36, 18:44:38, 18:44:51) now carry TEST_TRAFFIC annotations with the evidence that they were my
+         espeak probe playbacks (captures watch-20261213T184416, peaks 0.061-0.077).
+   Suites after the fixes: system python3 503 passed; .venv 495 passed, 2 skipped.
+
+
 441. [x] A MERGED SESSION CAN STILL BE CLASSIFIED reply_measured - THE RULE IS DOCUMENTED BUT NOT ENFORCED
    MEASURED 2026-12-13 in the live log, two rows that contradict the lane's own stated rule:
      2026-12-13T18:03:27-05:00  reply_measured  playbacks_in_session 2  span 6.655  words "I hope you enjoyed this video."
