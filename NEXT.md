@@ -16490,15 +16490,15 @@ t
    Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
 
 
-450. [ ] ENROL SPYKE (EMBRY) AND AGREE THE VOICE MAP WITH SPYKE/SPARTA
-   Asked by sparta via intercom 2026-12-14 (replied; messaged spyke 01a2086c). Current stable map landed in 151c761:
-   alex -> voice alex (voices/alex_longworth.wav), jordan -> voice jordan (voices/jordan_osmanski.wav), both enrolled in
-   voice_registry.py (MIN_SCORE 0.62, MIN_MARGIN 0.06). Mismatches: render_service.py maps spyke -> voice embry but
-   embry is not enrolled (diarizes unknown, 0.542/0.008) and not in audible_exchange.VOICE_OF (voice_for raises);
-   sparta has no voice.
-   NEED: spyke's answer on spyke->embry + a sparta voice + an embry/sparta reference clip, then enrol them and add to
-   VOICE_OF; re-measure through the room. No voice training, samples, playback, deployments or credentials without the
-   owner/lane agreement.
+450. [x] ENROL SPYKE (EMBRY) AND AGREE THE VOICE MAP WITH SPYKE/SPARTA - DEFERRED BY SPYKE LANE
+   DECISION (spyke 01a2086c, intercom id da765801, 2026-12-14): keep Alex and Jordan as the current voice scope; defer
+   Spyke/Embry and Sparta voice enrollment; preserve unknown speaker labeling. No training, deployment or new voice.
+   MEASURED (not enrolled): the repo's authorized embry reference persona_dream_voice_refs/embry_authorized_ref_30s_8s.wav
+   (8.0 s, 24 kHz) vs the captured renders: embry 0.658, alex 0.524, jordan 0.558 - separable but with a small margin,
+   and still not enrolled because enrollment is deferred.
+   STATE: voice_registry.py enrols alex + jordan only; VOICE_OF = alex->alex, jordan->jordan; wording for an unknown
+   speaker stays "unknown" with the explicit unattributed voice; an addressed agent with no mapping fails loudly.
+   Replied to sparta (intercom reply 468bfab3) and spyke (message to 01a2086c) with the mapping and the deferral.
 
 449. [x] LAND 445-448 (audible agent conversation) ONCE THE REVIEWER RETURNS A CLEAN VERDICT
    LANDED 151c76197166b92b120b733338cadf6db609d676 on origin/main:
