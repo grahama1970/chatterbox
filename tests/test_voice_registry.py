@@ -96,3 +96,11 @@ def test_diarize_file_end_never_rounds_past_eof_on_a_short_clip():
     segs = vr.diarize_file(wav)
     assert segs, "expected the partial window to produce a segment"
     assert segs[-1]["end_s"] == eof, f"end {segs[-1]['end_s']} != EOF {eof}"
+
+
+def test_january_wake_alias_routes_to_sparta_but_jan_does_not():
+    names = ["alex", "jordan", "sparta"]
+    assert vr.wake_match("hey january, does AC-6(2) apply?", names) == "sparta"
+    assert vr.wake_match("hey sparta, does AC-6(2) apply?", names) == "sparta"
+    assert vr.wake_match("hey jan, does AC-6(2) apply?", names) is None
+    assert vr.wake_match("in January we reviewed AC-6(2)", names) is None

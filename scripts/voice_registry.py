@@ -25,6 +25,8 @@ REGISTRY = pathlib.Path(os.environ.get("CHATTERBOX_VOICE_REGISTRY")
 AGENTS = {
     "alex": {"wake": ["alex"], "voice_ref": REPO / "voices/alex_longworth.wav"},
     "jordan": {"wake": ["jordan"], "voice_ref": REPO / "voices/jordan_osmanski.wav"},
+    # wake aliases: "january" (the voice's name) routes to sparta; "jan" is deliberately absent (short, ASR-prone).
+    "sparta": {"wake": ["sparta", "january"], "voice_ref": REPO / "voices/january_lavoy.wav"},
 }
 _WAKE_GREETING = r"(?:hey|hi|hello|ok|okay)"
 _PUNCT_OR_END = r"(?=$|[\s,.;:!?])"
@@ -36,11 +38,14 @@ def wake_match(transcript: str, names: list[str]) -> str | None:
     import re
     t = (transcript or "").strip().lower()
     for name in names:
-        nm = re.escape(name.lower())
-        if re.match(rf"^{_WAKE_GREETING}[\s,]+{nm}{_PUNCT_OR_END}", t):
-            return name
-        if re.match(rf"^{nm}{_PUNCT_OR_END}[\s,]*,\s*", t):
-            return name
+        spec = AGENTS.get(name) or {}
+        variants = [name] + [w for w in spec.get("wake", []) if str(w).lower() != name.lower()]
+        for v in variants:
+            nm = re.escape(str(v).lower())
+            if re.match(rf"^{_WAKE_GREETING}[\s,]+{nm}{_PUNCT_OR_END}", t):
+                return name
+            if re.match(rf"^{nm}{_PUNCT_OR_END}[\s,]*,\s*", t):
+                return name
     return None
 
 # Calibrated through the speaker->room->mic path (2026-12-14): alex 0.723, jordan 0.652, unregistered embry 0.542.

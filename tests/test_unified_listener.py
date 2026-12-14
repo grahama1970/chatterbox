@@ -264,3 +264,44 @@ def test_text_only_reply_is_not_echo_suppressed(monkeypatch):
     # w2 "pour now" is answered by the locked partner (not skipped as an echo of the unplayed text answer)
     assert asked == ["jordan", "jordan"], asked
     assert stats["skipped_echo"] == 0
+
+
+def _serve_capture_turns(monkeypatch, rows, human="", session_id="s-human"):
+    """Run serve() over one mocked window and capture appended conversation turns via audible_memory."""
+    import voice_registry as vr
+    import audible_exchange as ax
+    import audible_memory as am
+    monkeypatch.setattr(vr, "load_or_enroll", lambda *a, **k: {"agents": {"alex": {}, "jordan": {}}})
+    monkeypatch.setattr(ul, "record", lambda src, sec, out: out)
+    monkeypatch.setattr(ul, "listen_file", lambda wav, reg: rows)
+    monkeypatch.setattr(ax, "ask_agent", lambda t, text, **k: ("The answer is conditional.", None))
+    monkeypatch.setattr(ax, "build_context", lambda *a, **k: "ctx")
+    monkeypatch.setattr(ax, "render_line", lambda text, out, **k: out)
+    monkeypatch.setattr(ax, "play_line", lambda *a, **k: None)
+    turns = []
+    monkeypatch.setattr(am, "read_turns", lambda sid, *a, **k: {"turns": []})
+    monkeypatch.setattr(am, "append_turn", lambda sid, speaker, text, **k: (turns.append((speaker, text)) or {"ok": True}))
+    stats = ul.serve(seconds=1, max_windows=1, session_id=session_id, human=human)
+    return stats, turns
+
+
+def test_daemon_attributes_unregistered_human_voice_to_named_human(monkeypatch):
+    """Item 458: an unregistered voice in the room (diarization speaker None) is attributed to the named human
+    speaker, and the addressed agent still answers."""
+    rows = _heard("hey alex, what about the plan?", speaker=None, addressed_to="alex")
+    stats, turns = _serve_capture_turns(monkeypatch, rows, human="graham")
+    assert stats["answered"] == 1
+    assert turns[0] == ("graham", "hey alex, what about the plan?"), turns
+    assert turns[1][0] == "alex"
+
+
+def test_daemon_keeps_unknown_speaker_without_named_human(monkeypatch):
+    rows = _heard("hey alex, what about the plan?", speaker=None, addressed_to="alex")
+    stats, turns = _serve_capture_turns(monkeypatch, rows)
+    assert turns[0][0] == "unknown", turns
+
+
+def test_daemon_registered_agent_speaker_is_not_relabelled_as_human(monkeypatch):
+    rows = _heard("hey alex, check the kettle.", speaker="alex", addressed_to="alex")
+    stats, turns = _serve_capture_turns(monkeypatch, rows, human="graham")
+    assert turns[0][0] == "alex", turns

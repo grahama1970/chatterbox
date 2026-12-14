@@ -1,23 +1,421 @@
-454. [ ] PERSONA MEMORY INJECTION INTO AUDIBLE CONTEXT + DELIVERY (tone/intensity/sfx/volume) + ON-DEMAND MEMORY
+456. [x] 10+ TURN COGENT EMOTIONAL ARC CONVERSATION BETWEEN ALEX AND JORDAN
+   GOAL (Graham 2026-12-14): a 10+ turn conversation that can hold an emotional arc and stays cogent between alex
+   and jordan (not one-voice, not repetitive, tags + persona memories + recall edges carrying the feeling and facts).
+   LIVE 2026-12-14 (/tmp/p456_arc.out, rc 0): 12 turns, jordan<->alex every turn (12 written handovers, 2 used the
+   reply-text fallback when ASR heard only 'Hey Alex'); 12/12 reply renders tags_interpreted=True ([chuckle],
+   [sigh], [laugh]); 10 persona recall turns, 3 new MEMORY stories stored on demand; the exchange caught its own ASR
+   garble ('purr' heard as 'bat') and recovered. POST-CONVERSATION ANALYSIS: the arc surfaced facts that were NOT in
+   memory - the car (Jordan's dark green Subaru Outback, Jordan driving), the drive home (Miso out of the carrier,
+   purring in Jordan's lap), and the night weather (cold ~2C, wind gusting from the river, no rain, damp streets).
+   Created as script memories with senses: car 37519085239, drive home 37519085241, weather 37519085243, linked by
+   edges to the vet script 37519021716 and each other (5 edges); sound memory from $ops-elevenlabs (sfx, mp3,
+   81 KB) stored as persona_memory_media/alex-sound-vet-night-wind, linked sounds_like to weather + vet script.
+   Recall latency measured: /recall only 264-297 ms, recall_with_edges 596 ms for 4 memories + 34 edges.
+
+459. [x] CONVERSATION-END ANALYZE -> NODE GRAPH PASS (every session leaves memories to relate)
+   REQUIREMENT (Graham 2026-12-14): every conversation session is an evolving node graph; when a conversation ends
+   it must be analyzed and node-graphed so new facts the speakers raised (car, weather, who did what) become persona
+   memories linked into the graph. DONE 2026-12-14: scripts/conversation_graph.py (new) + tests/test_conversation_graph.py.
+   - extract_new_facts: model (DeepSeek via Magpie, injectable) gets existing recalled memories + the transcript and
+     returns JSON {"facts":[...]} (persona/title/setting/elements with interaction+senses/outcome/emotion/
+     shared_experience/related_agents/links_to/relationship); validated fail-closed.
+   - graph_conversation: recalls existing memories per persona, stores each new fact as a script memory via
+     persona_graph.store_memory_script, links it to matched existing memories (by record id/title; else the top
+     recalled memory) as a ToM edge via persona_graph.link_nodes.
+   - wired at the end of audible_exchange.main(): after a finished arc the turns go through graph_conversation; a
+     failed analysis prints FAIL and returns 2 (fail closed). CLI: conversation_graph.py analyze --session-id/--turns-json.
+   LIVE 2026-12-14: on the 12-turn 456 transcript -> facts 0 (car/drive/weather were already in memory: no duplicate
+   creation); on a 2-turn transcript raising a new fact (the neighbour's dog Biscuit stole the newspaper) -> created
+   'Biscuit steals the newspaper' memory 37519092106 and linked an edge to an existing persona memory. 92 tests passed.
+
+460. [x] CHARACTER VISUAL IDENTITY + IMAGES (alex, jordan, sparta, miso, the car, ...)
+   REQUIREMENT (Graham 2026-12-14): decide in detail what each character/object looks like and generate pictures via
+   the relevant image model (like gpt-image), the way embry and horus have detailed visual identities (see
+   $persona-dream .ask). Link the images as image media nodes (persona_memory_media, media_kind image) to the
+   persona memories. DONE 2026-12-14: detailed visual identities written as script memories and rendered with Fal.ai
+   (flux) via $create-image, saved in assets/characters/{alex,jordan,sparta,miso,car}.jpg (768x768).
+   - alex: 33, lean, dark brown hair, stubble, hazel-green eyes, thin black rectangular glasses, scar through left
+     eyebrow, charcoal quarter-zip, olive utility jacket -> memory 37519097051 + image persona_memory_media/
+     alex-image-alex-image (depicts edge).
+   - jordan: 31, 5'6", warm brown skin, black hair in low bun, dark brown eyes, round gold glasses, cream cable-knit
+     under navy wool coat -> memory 37519097321 + image persona_memory_media/jordan-image-jordan-image (depicts edge).
+   - miso: small slender short-haired grey cat, white chin/chest, amber-green eyes, ear notch, bandaged front right
+     paw -> memory 37519097839 (owner alex) + image persona_memory_media/alex-image-miso-image.
+   - car: dark green 2016 Subaru Outback wagon, frost on windshield, winter night -> memory 37519097853 (owner
+     jordan) + image persona_memory_media/jordan-image-car-image.
+   - sparta: late 30s, medium-brown skin, cropped black curls with silver streak, silver studs, charcoal blazer over
+     slate turtleneck, shield pin -> image assets/characters/sparta.jpg and assets/characters/sparta.md. Memory store
+     rejected persona_id "sparta" (HTTP 422) so its script memory + image media node land with item 457 (register
+     sparta persona id).
+   LIVE READ-BACK: /recall persona_memory_media returns image items [Alex image, Jordan image, car image, miso image];
+   persona recall returns each identity script with its depicts edge. 27 tests passed after revert of the temporary
+   sparta persona id.
+
+457. [x] REGISTER SPARTA AS THE THIRD AUDIBLE AGENT + CYBERSECURITY SCENARIO -> EVIDENCE CASE DRAFT + QRA CANDIDATES
+   (canonical QRA creation/blessing is split to 461: blocked on Spyke + Graham).
+   GOAL (Graham 2026-12-14): add sparta to the voice registry (enroll voice + wake word 'hey sparta') so alex,
+   jordan and sparta can hold a cybersecurity-related conversation with a friendly emotional arc that does NOT
+   change the answer. Collaborate with the spyke and sparta Pi sessions on a cybersecurity scenario previously
+   created by WebGPT-Pro that eventually leads to a complete evidence case and QRAs added to the sparta corpora,
+   blessed by spyke and WebGPT-Pro.
+   DONE 2026-12-14 (registration + live 3-agent run):
+   - voice: bound sparta to the January LaVoy audiobook narrator clip (voices/january_lavoy.wav) in
+     voice_registry.AGENTS (wake ['sparta'], voice_ref), audible_exchange.VOICE_OF and chatterbox-speak
+     speak_core.VOICES ('sparta': /work/voices/january_lavoy.wav). Re-enrolled the registry: agents alex, jordan,
+     sparta; wake_match('hey sparta, ...')=sparta; sparta ref cosine vs others alex .574 / jordan .688; live render
+     via chatterbox-speak --voice sparta succeeded (10.84 s, chatterbox_turbo, tags_interpreted=True).
+   - persona: /mnt/storage12tb/spyke-personas/persona-fill-sparta-v1.json ([SIMULATED] Sparta, calm evidence librarian,
+     voice January LaVoy, wake 'hey sparta', visual_identity sparta.md). Memory persona id 'sparta' added to the memory
+     persona_registry (deployed config /mnt/storage12tb/memory-deploy/9dadc896.../config/persona_registry.json, 66 ids,
+     reloaded); PERSONA_ID now maps sparta->sparta in persona_memory/persona_graph. Visual identity memory
+     37519107669 + image media node persona_memory_media/sparta-image-sparta-image + depicts edge stored.
+   - live 3-agent arc (/tmp/p457_arc.out, rc 0): 6 turns alex<->sparta on PAM-01/AC-6(2), sparta diarized at 0.732
+     and 0.688 (margins .109/.149, expected sparta), 6/6 renders, post-conversation graph: 1 new memory + 1 edge.
+     Answer unchanged by emotion: the finding stayed "least privilege either way; AC-6(2) waits on the plan's
+     assignment and the job's actual role".
+   - pause bug fixed: [pause]/[pause:NNNms] rendered literally as the word "pause"; render_line now turns pause
+     tokens into " ... " (ellipsis) before rendering.
+   - receipt (sparta 2026-12-14): the 11:43 arc had only the transcript log; audible_exchange.py now writes
+     <run_dir>/receipt.json (audible.conversation_receipt.v1) with per-turn sender, observed speaker, diarization
+     score/margin, incoming, utterance, heard transcript, and run-level --scenario-id / --evidence-case /
+     --evidence-rev / --spyke-thread so inline source citations keep their identity. 61 tests passed. Spyke asked
+     for the exact thread/message id and PAM-01 revision to bind.
+   - delivery gate (sparta/spyke 2026-12-14, strict): check_delivery_claim refuses any sparta delivery confirmation
+     unless a trusted CURRENT inline-display observation (schema spyke.display_observation.v2, kind inline_display,
+     citations_visible + citation_keys, case_visible, observed_at <= 900 s) matches independently expected
+     message_id/engagement_id/thread_id/evidence_rev/case_sha256/snapshot_manifest_digest bound on the run
+     (--expected-message-id --expected-case-sha256 --expected-snapshot-digest --spyke-engagement-id
+     --spyke-thread-id). v1 boolean proof is refused; missing/stale/mismatch fails closed before render/play.
+     Spyke has produced no observation -> confirmation unavailable. Negative tests in test_audible_exchange.py.
+   - receipt fields (spyke-persona 2026-12-14): evidence_case_path + evidence_case_sha256 (pinned bytes),
+     spyke_engagement_id/thread_id/seq/exchange_id (null when no row), per-turn evidence_ref + claim_label, turn ids
+     and digests only (sparta rule: no utterance/heard text). Fresh 2-turn PAM-01.rev3 arc receipt
+     /tmp/audible-1797267035/receipt.json: case sha256 9161044bc68e4db4ab5a4025eb8e95b3498c412daa37b143155ff98d766c3590,
+     spyke_thread null, rc 0. No prior arc retroactively bound.
+   - attribution caveat (spyke-persona 2026-12-14 on /tmp/audible-1797267035/receipt.json): turn 1 sparta had
+     observed_speaker null (0.526, margin .053) -> expected-only, not diarized; turn 2 alex observed (0.751/.225);
+     claim_label null both. Receipt turns now carry attribution = observed | observed_mismatch | expected_only so a
+     null observed_speaker can never read as a confirmed diarized utterance.
+   - evidence case draft (2026-12-14): receipts/p457-pam01-evidence-case-draft.md (sha256 45af02af8f8dc8c7...)
+     for Sparta/Spyke review: 4 claims with evidence + limits pinned to PAM-01.rev3.md
+     (9161044b...3590) and pam-snapshot.rev1.json (sc_ab3496b5cc5841734b1244a6e00c9eb0, manifest
+     0e045ce5...14af3f0), audible arc receipts digest-only, turn-1 sparta attribution expected-only. Sent to both.
+     NOT a compliance verdict or canonical QRA.
+   - evidence-case rev2 (sparta review seq 119): receipts/p457-pam01-evidence-case-draft.rev2.md (sha256 caa44e96...),
+     original 45af02af kept; A adds "or security-relevant information", B adds item 3 (nonsecurity task), D rewritten
+     factually (separate runs, no unchanged-meaning claim, text-bearing record private). Added DOI, local 5.2.0
+     locator, verifier path. Draft QRA candidates: receipts/p457-pam01-qra-candidates.rev1.json (3 candidates,
+     candidate_unblessed_not_canonical, signed_by null) sent to spyke + sparta.
+   - three-agent arc: jordan->sparta wake handover routed (run 1797267495) but sparta reply timed out at 240 s; alex
+     <->sparta 6-turn arc rc 0; jordan<->alex 4-turn arc rc 0. Single 3-speaker arc not yet completed.
+   SPLIT TO 461 (blocked): canonical QRA creation + Spyke/WebGPT-Pro blessing. Neither sparta nor spyke holds or can
+   verify a WebGPT-Pro coauthored scenario (sparta: only the documented PAM-01 example; spyke: 16 synthetic briefs,
+   none with sparta, none WebGPT-Pro). Spyke alone creates canonical QRAs after explicit human approval of the exact
+   answer and displayed evidence; the blessing is Graham's; no spyke.display_observation.v2 observation exists.
+   sparta review of draft (seq 119) and rev2 issued (caa44e96...). QRA candidates rev1 (619b2339...) await review.
+   ask timeout on the jordan->sparta handover: pi-intercom allows one ask at a time and a busy session queues
+   messages (search mxniv3ie74nv9k), so 240 s timed out; the wake handover routed sparta correctly.
+
+461. DEFERRED (not a chatterbox checkbox item) — SPARTA CANONICAL QRAs + BLESSING (owned by the Sparta Pi session + Spyke + Graham; Sparta accepted the boundary seq 236: Sparta owns speech/evidence policy, Spyke retains canonical QRA creation, Graham signoff; chatterbox keeps only the transport and the unchanged check_sparta_speech adapter; round 5 held)
+   OWNERSHIP (Graham 2026-12-14): the Sparta Pi session is in charge of Sparta — Sparta owns its speech/answer
+   policy, evidence-case review rules, and canonical-QRA decisions; chatterbox is only the audible transport/adapter.
+   No further sparta-rule authoring/iteration in chatterbox code on its own; sparta's existing gate in
+   audible_exchange.py stays at its last tested state (46 tests passing) until sparta asks to replace it with a
+   Sparta-owned spec/validator. 461 remains blocked on Graham's approval (receipts/p461-approval-request.md) and
+   Spyke's thread row + spyke.display_observation.v2; round-5 review held on ops-magpie native image delivery.
+   Follow-up of 457. Needs: Graham's explicit approval of the exact answer and displayed evidence; a Spyke thread row
+   (engagement/thread/seq/exchange id) and a trusted current inline display observation (spyke.display_observation.v2)
+   for the case + citations; then Spyke creates canonical QRAs in sparta_qra from the reviewed candidates
+   (receipts/p457-pam01-qra-candidates.rev1.json) and binds the receipt. Also design item: separate the Pi session name
+   from the persona/voice so a session (e.g. sparta, voice January LaVoy) can switch personas.
+   - spyke seq 1048 review (review only): candidate 2 matches PAM-01.rev3.md:17; candidates 1 and 3 preserve limits
+     at lines 5-11; asked for the full draft SHA-256. Issued receipts/p457-pam01-qra-candidates.rev2.json (rev1
+     preserved) with full evidence_case_sha256 caa44e96... (filled) - still candidate_unblessed_not_canonical.
+   - wake alias (2026-12-14): sparta wake = ["sparta", "january"]; "hey january" routes to sparta (voice ref
+     january_lavoy.wav); "jan" deliberately not registered (short, ASR-prone); "hey sparta" stays the session call.
+     Tests test_voice_registry.py::test_january_wake_alias_routes_to_sparta_but_jan_does_not; 36 passed in 2 suites.
+   - gate loop test + persona separation (2026-12-14): tests/test_audible_exchange.py::
+     test_delivery_confirmation_from_sparta_without_observation_fails_closed (sparta delivery claim with no
+     spyke.display_observation.v2 -> rc=2, nothing rendered); audible_exchange --voice-map "sparta=january" lets a
+     session use another voice without a code edit (parse_voice_map / voice_for). 38 passed in 2 suites.
+   - 2026-12-14: WebGPT-Pro review requested via the surf session (01a07bbf): bounded read-only review of evidence-case
+     rev2 (caa44e96...) + QRA candidates rev2; no posting/QRA/signoff. Awaiting direct reply.
+   - WebGPT-Pro review (2026-12-14, via ops-magpie consult --model webgpt/webgpt-pro, receipt
+     ~/.local/state/ops-magpie/receipts/ops-magpie-71e2b4c62d36.json, served_model webgpt/webgpt-pro): verdict
+     BLESS-WITH-CORRECTIONS (editorial review only, not signoff/human approval). Claims A-C consistent; QRA 1/3
+     sound with scope/identity clarifications (distinguish human operator, PAM role, target service identity; keep
+     "in the cited passages"; attribute least-privilege to AC-6 guidance); QRA 2 sound as written; Claim D needs
+     traceable support/label scores; provenance limits (Memory not tied to frozen snapshot, signed precedent lookup
+     unavailable); scope display claim to "no display observation present in supplied evidence". No approval.
+   - voice-side PAM-01 gate fix (sparta seq 129/131): DELIVERY_CONFIRM_RE now catches "evidence case is visible in
+     this chat"; check_delivery_claim requires observation citation_keys == pam-expected.rev1.json citation_keys and
+     record_hashes match each control hash (nonempty no longer enough); missing/stale/wrong-thread/wrong-revision/
+     v1/unrelated-citation/wrong-record-hash/visible-chat-no-proof all WITHHOLD via scripts/display_gate_check.py
+     (evidence run receipts/p461/obs_*.json + expected.json). Shared interface + evidence with Spyke and Sparta.
+     tests/test_audible_exchange.py 28 passed (full five suites 65). No live posting/enrollment/scenario/backfill.
+   - rev3 (2026-12-14): WebGPT-Pro corrections applied -> receipts/p457-pam01-evidence-case-draft.rev3.md
+     (sha256 e01f1d8b...2eba30a) and receipts/p457-pam01-qra-candidates.rev3.json (sha256 91cdb80d..., rev2/rev1
+     preserved). Sent to Spyke + Sparta. Still candidate_unblessed_not_canonical; awaiting review + Graham approval.
+   - deterministic confirmation (sparta seq 129): audible_exchange.delivery_confirmation returns the canonical sentence
+     only when check_delivery_claim passes, else None; test added; five suites 66 passed.
+   - sparta seq 133 fixes (2026-12-14): snapshot_id compared in check_delivery_claim; loop wired to
+     --expected-bindings (pam-expected.rev1.json: citation_keys, record_hashes, snapshot_id, case_sha256,
+     snapshot_manifest_digest) + --expected-snapshot-id; positive loop test added, negative loop test still fails
+     closed; 67 tests passed. rev4 evidence case 81634e6f... (line 16 provenance corrected) + QRA candidates rev4
+     (note scoped to supplied display evidence) sent to Spyke + Sparta. Still awaiting Spyke observation + Graham.
+   - spyke seq 1054: local transport interface src/spyke/pi_reply.py Request.ask/accept correlates engagement_id, thread_id,
+     parent_seq, participant_id, session_id with broker sender, epoch, reply_to; transport evidence is never display
+     evidence. Display v2 needs independent snapshot_id, manifest digest, case digest, five keys+hashes, message,
+     engagement, thread, revision, visibility, freshness. Chatterbox gate matches; WITHHOLD kept; spyke issued no
+     observation; no live action.
+   - sparta seq 135 independent loop replay: real pam-expected.rev1.json + --evidence-rev rev3 -> valid rc0 rendered,
+     wrong snapshot / wrong citation / missing hashes / stale each rc2 withheld. Companion heading fixed in rev5:
+     receipts/p457-pam01-evidence-case-draft.rev5.md sha256 537e40cdc90237d8a2eebf0ca2027bc7f32ac1cfd5048efdf03f9cfb827bd7f4 (DRAFT rev4; companion to Sparta source PAM-01.rev3;
+     rev4 81634e6f/rev3/rev2 preserved), candidates rev5 072ca56989fa5f451dde7f6027432b2924dbfa0fb637d1887b43d26a02979703 (answers unchanged, candidate_unblessed_not_canonical).
+     PAM-01.rev3 (9161044b) stays distinct from companion revisions.
+   - DESIGN REVIEW ITERATIONS (2026-12-14, WebGPT-Pro via ops-magpie consult, editorial only): round 1
+     ops-magpie-90303fd53387 (receipts/p461/webgpt_pro_design_review_round1.answer.md): prepared rev3 fixture content/
+     structure FAIL (record-index table instead of claim/source/limit; 0 details/aria-expanded -> no progressive
+     disclosure; 0 of five record digests rendered; duplicated quotes; local relative links; 5.1.1 vs 5.2.0); companion
+     rev5 WITH CORRECTIONS (heading says DRAFT rev4; answer-first; AC-6(5)/AC-2/AC-2(7) coverage; acronyms; provenance;
+     result semantics); visual/host UNTESTED. Round 2 ops-magpie-3601797420ee
+     (receipts/p461/webgpt_pro_design_review_round2.answer.md): findings stand on framed SSR controls (4 links, 1 Copy
+     button, no details/summary/aria-expanded; ChatAtom.tsx:338 excludes this atom); no verified host binding
+     (synthetic seq 19, offline parent 18, no companion, no display observation); companion eligible for content PASS
+     after listed corrections; fixture needs captures/DOM. Sparta's own Magpie review ops-magpie-e146f61e3c89: 8/10
+     info, 8/10 text, no visual score. Sparta source PAM-01.rev4.md + pam-snapshot.rev4.json are separate/unapproved;
+     review stays on PAM-01.rev3 + companion rev5; no revision transfer.
+   - round 3 full-artifact review completed via webgpt-pro seat :3435 (MAGPIE_GATEWAY=http://127.0.0.1:3435;
+     :3431 was 503 tab_not_ready; :3435 served): ops-magpie-8bdd33de8ff4, receipts/p461/
+     webgpt_pro_design_review_round3.answer.md (with line-numbered DESIGN.md + rev3 + rev5 + five-record map +
+     verifiers). Verdict: companion rev5 WITH CORRECTIONS for content (answer-first wording supplied; AC-6(5)/AC-2/
+     AC-2(7) passages incomplete as anchored; source rev3 'switch to' should be 'use' for AC-6(2); line-31 provenance and
+     script description need source-level corrections); fixture content/structure FAIL on supplied inventory; hashing
+     recipe validated (canonical compact UTF-8, sorted keys, array order preserved, omit _id/_key/_rev; catalog entry order
+     preserved; frozen_at/trust_mode copied not authenticated); verifier checks one doc per key but not exactly five.
+   - round 4 visual reviews completed one screenshot per turn via :3435 (seat gateway rejects multi-image/over-size
+     bodies with HTTP 400 and accepts single images; contact sheet tripped secret-guard context false-positive on JPEG
+     bytes, so 4 single-image consults): 900 ops-magpie-77e8e5911707, 390 ops-magpie-f119086e8953, 320
+     ops-magpie-b5bcfe027390, zoom200 ops-magpie-8f07a277477d; answers saved receipts/p461/
+     webgpt_pro_design_review_round4_{900,390,320,zoom200}.answer.md. Common findings: question + conditional finding do
+     lead (not record-index-first); first view lacks source count + revision + author/timestamp/session metadata;
+     finding/unknowns merge into dense prose; record index not claim/source/limit; no disclosure controls; duplicated
+     quotes; body looks ~13-14 px vs 16 px min; small packed link targets; apply Lucide map + non-color status; P0 first-view
+     summary + verification boundaries, P1 claim/source/limit + 5 disclosure levels + COTS, P2 visual consistency.
+     Interaction/keyboard/screen-reader/live-host remain UNTESTED.
+   - sparta seq 192 verified the 4 image hashes map to rev3 baseline viewports and all 5 response hashes match the
+     saved answers (direct :3435, no Magpie route record); sparta confirmed the verifier does not require exactly five
+     response documents; hold kept for round 5; Spyke coordination sent (01a2086c) so the round-5 review is not
+     duplicated. No score/binding transfer from rev3 to rev4.
+   - round 5 preparation (2026-12-14): Spyke seq 1103 says Chatterbox owns round 5 coordination; Spyke will not submit;
+     keep Sparta hold; rev4 candidates in spyke/.proof/task-73/pam-rev4.2syx/{magpie-qid3,magpie-qid3-mobile} each have
+     review.txt + 01-inline.png + 02-pane.png; confirm source/capture hashes with Sparta before any release. Sparta seq
+     192/206: confirmed source hashes PAM-01.rev4.md f4cd0576...a351 and pam-snapshot.rev4.json faf47240...50eb, and all four
+     PNG hashes matched Sparta qid3/surf captures; NO release, model hold remains; expanded images visibly include internal
+     ctrl__ record keys -> sanitize in separate derivatives and rehash; keep both pairs in one review (A desktop inline
+     900: A1 expanded / A2 collapsed; B phone artifact 390: B1 collapsed / B2 expanded); prompts must add separate visual
+     design and information clarity scores /10 + unverified scope, no compliance/host inference. Prepared in
+     receipts/p461/round5-rev4/: two expanded images redacted (A1 614b1d84...a40c, B2 6da2acc3...2a95; OCR 0 ctrl hits),
+     A2 d0f3a7d5...0f93 and B1 5f16d2f5...1a3c unchanged originals (OCR 0 ctrl hits), four per-image prompts with scores,
+     PACKET.json manifest. Status PREPARED_NOT_RELEASED; nothing sent to WebGPT-Pro; hold stays.
+   - round 5 rev2 (sparta seq 195): visual check found A1 rev1 had orphaned wrapped suffixes 6(2)/6 below
+     "Memory description" plus a trailing separator. Prepared A1 rev2 magpie-qid3__01-inline.rev2.png sha256
+     8df9c534...20af28 (masks key + suffixes + separator; crop OCR clean); rev1 preserved as
+     magpie-qid3__01-inline.rev1.png (614b1d84...), PACKET.rev1.json preserved, manifest updated in PACKET.rev2.json/
+     PACKET.json (revision 2). B2/A2/B1 unchanged. Status PREPARED_NOT_RELEASED r2; sparta: no direct :3435, no model
+     submission, await registered route recovery and release. Sparta seq 196 accepted the packet: PACKET.rev2.json 4/4
+     hashes verified, both A1 rows visually clean; hold kept; no upload until registered route recovery and release.
+   - round 5 release + route blocker (sparta seq 202, 20:44Z): Sparta released its hold on PACKET.rev2.json; Chatterbox
+     owns one coordinated review via a registered unmetered Magpie WebGPT-Pro or Gemini route (no direct bypass).
+     ops-magpie at 20:45 UTC: no verified healthy registered visual route — webgpt/webgpt-pro :3431 tab_not_ready 23.6s
+     (<5s needed); webgpt2/webgpt-pro :3434 ready but last_call_model_selected=false, last routed call 'Pro not selected';
+     webgemini/neon and webgemini/hydrogen :3432 signed_out and refuse images (400 images_unsupported); no provider maps to
+     :3435/:3436; no fallback; surf contacted. No model request made; no direct :3435; four sanitized turns ready to submit
+     when ops-magpie confirms a healthy route.
+   - surf seq 38 (20:46Z): Surf coordinates with ops-magpie/Chatterbox for a registered nonmetered Pro or Gemini seat,
+     will not submit; Chatterbox confirmed ready (four single-image PNGs + prompts, Pro required — Gemini gateway refuses
+     images), prefers registered webgpt/webgpt-pro; will wait for ops-magpie's exact healthy model string before submitting.
+   - surf seq 42 (20:46Z): :3436 /readyz ready=true signed_in=true last_call_model_selected=true snapshot_age_s=0.3; :3434
+     ready=true but last_call_model_selected=false; :3431 tab_not_ready; :3432 signed_out; :3435 timed out. Surf owns the
+     browser incident recovery and asked ops-magpie whether :3436 is a registered nonmetered Pro seat eligible for the
+     four one-PNG turns; Chatterbox holds submission until Magpie confirms seat/model eligibility.
+   - round 5 A1 turn STOPPED (2026-12-14 ~20:52Z): ops-magpie confirmed webgpt2/webgpt-pro (:3434) registered, nonmetered; I
+     submitted only A1 rev2 via ops-magpie consult (receipt ops-magpie-11f480669002, rc=0, served_model
+     webgpt2/webgpt-pro, image_sha256 matches A1 rev2 8df9c534...20af28, answer_sha256 b4e67613...1486). The model's
+     evidence_basis says "This review uses the supplied image description. Original raster pixels are unavailable ..." — it
+     did not see the pixels (its unverified list treats accent/icon/contrast only as described). Per verify-before-advance /
+     stop-on-ambiguous, A2/B1/B2 were NOT submitted; no duplicate. Failure reported directly to Surf and ops-magpie; Surf to
+     pull read-only seat attachment evidence (expected=1, composer 1, sent bubble 1 + fingerprint) and ops-magpie to check
+     whether :3434 gateway delivers image_url parts or flattens to text. Answer saved receipts/p461/round5-rev4/
+     round5_A1.answer.md + .receipt.json (scores 7/10, 8/10 invalid as visual review).
+   - ops-magpie seq 35 (20:54Z): HOLD A2/B1/B2, do not resend A1. A same-session Magpie vision call to codex/gpt-6-luna
+     (route 1797235268453, 20:48:13Z, 12,888ms) alongside the webgpt2 route 1797235268460 strongly indicates Magpie
+     substituted a description before :3434; gateway source accepts image_url and forwards PNG bytes (app.py:305-347,471,
+     673-675), but no sent-attachments screenshot exists in the seat receipt directory for this turn. A1 scores invalid for
+     visual review; ops-magpie investigating metadata only. No resend, no remaining turns submitted.
+   - sparta seq 211 narration gate (2026-12-14): verified the bypass — check_delivery_claim only fires on
+     DELIVERY_CONFIRM_RE, so ordinary sparta lines (URLs/case narration) went straight to render_line. Closed in
+     scripts/audible_exchange.py: SPARTA_NARRATION_RE (line 335) + check_sparta_speech (line 344) + --sparta-companion
+     loader (line 420/437) + for-gate before render/play (line 528, sparta only). A sparta line matching URL/case
+     narration must be the exact text of a typed concise spoken companion (sparta.spoken_companion.v1, <=240 chars,
+     case_sha256+revision matching expected) backed by a fresh spyke.display_observation.v2 matching expected bindings;
+     the deterministic canonical delivery sentence stays allowed only via the existing display gate. Other speakers
+     unaffected. Tests added tests/test_audible_exchange.py:356-431 (URL refused, case narration refused, typed companion +
+     validated visual case allowed, companion without validated case refused, alex URL allowed);
+     .venv/bin/python -m pytest tests/test_audible_exchange.py -q -> 35 passed in 1.25s. No live post, no model retry.
+   - sparta seq 214 narration-gate revision (2026-12-14): fixed the remaining defect (companion+valid proof permitted a
+     literal URL). scripts/audible_exchange.py now uses strict Pydantic (_SpartaAnswer, _SpokenCompanion, strict=True,
+     extra=forbid; error strings never include input values): ALL sparta answers must be bounded concise single-line
+     text <=240 chars; the exact gated confirmation sentence is handled separately (allowed only when
+     check_delivery_claim validates); URL/case narration is prohibited unconditionally BEFORE companion checks;
+     optional companion must match schema+text+expected case_sha256/revision+validated visual case. Tests updated/added
+     tests/test_audible_exchange.py:356-470 (valid proof+URL refuses, long nonmatching >240 refuses, concise natural
+     answer pending display speaks, companion+validated case allowed, companion without validated case refuses, other
+     speaker URL unaffected); pytest tests/test_audible_exchange.py -q -> 38 passed in 0.83s. Direct evidence: URL+proof+
+     companion -> "sparta URL/case narration is prohibited before synthesis"; len 324 ordinary text -> "sparta answer
+     must be bounded concise text"; concise natural pending display -> None; exact confirmation+valid proof -> None;
+     exact confirmation no proof -> refused; bad companion schema -> refused. No live post, no model retry.
+   - sparta seq 215 counterexamples closed (2026-12-14): bare-domain URL detection added to SPARTA_NARRATION_RE
+     (domain+TLD/path, localhost, IPv4); delivery claims now detected structurally ((verb class) x (object/location
+     class), negated/pending clauses excluded) via looks_like_delivery_claim, used by check_delivery_claim and
+     check_sparta_speech; any delivery announcement other than the exact gated confirmation is refused before render.
+     Direct evidence with proof/expected/companion None: 'See example.org/review' -> check_delivery_claim None,
+     check_sparta_speech 'sparta URL/case narration is prohibited before synthesis'; 'I attached the supporting
+     documents below.' and 'You can see the citations in this chat now.' -> check_delivery_claim 'delivery confirmation
+     without a trusted inline-display observation', check_sparta_speech 'sparta delivery announcement is prohibited
+     (only the exact gated confirmation may announce delivery)'. Negated factual 'The evidence case is not visible yet.'
+     looks_like_delivery_claim False; concise natural pending display -> None. Tests added
+     tests/test_audible_exchange.py:471-520; pytest tests/test_audible_exchange.py -q -> 42 passed in 0.73s. No live
+     submission.
+   - surf seq 54 (21:18Z) retained A1 browser evidence on :3434: ABSENT. Container /receipts 20:47-20:53Z has only
+     load-1797281312.png, glm-restore-pre-1797281309.png, 39 answer-*.png — zero attachment-baseline-* and zero
+     sent-attachments-*. Driver server_x.py only creates those when images_png is non-empty (attachment-baseline before
+     paste, sent-attachments after submit) and only accepts a turn after _attach_gate proves the nonce-matched sent
+     bubble has distinct previews; missing proof returns ATTACHMENT_NOT_PRESENT with no answer. A1 returned 200 with an
+     answer, so images_png was empty: no composer chip, no sent-bubble count, no fingerprint; expected=1/composer=1/
+     sent=1 never occurred. :3434 gateway decodes data:image/png;base64 and sends images_png_b64 to the driver; driver
+     pastes PNG and proves it, so the description language did not come from :3434. Combined with Magpie ledger rows
+     (vision gpt-6-luna + Pro) and receipt image_sha256 being client-side only, the description was introduced upstream
+     at Magpie before the seat. A1 scores invalid; round-5 held (A2/B1/B2 not submitted); no retries.
+   - ops-magpie seq 42 (21:18Z): A1 audit complete; reject visual scores. Rechecked :3434 receipts 20:47-20:53Z: 39
+     answer, 1 load, 1 GLM restore, zero attachment-baseline/sent-attachments; driver/server_x.py:2275,2443-2449 gates
+     image turns on sent proof; gateway/app.py:675 forwards PNG bytes; separate vision 1797235268453 and Pro
+     1797235268460 strongly indicate upstream substitution; no native pixel proof. HOLD A1 retries and A2/B1/B2 until
+     registered native delivery is demonstrated with a synthetic image and sent-bubble proof. No retries; nothing sent.
+   - ops-magpie seq 43 (21:19Z): no verified fix or reroute; provider still maps webgpt2/webgpt-pro to :3434; catalog
+     does not declare input modalities; last 30m ledger has zero webgpt2 calls; no production changes or test sends;
+     A1 unsent, A2/B1/B2 held.
+   - sparta seq 231 companion requirement (2026-12-14): every substantive sparta answer now requires a typed spoken
+     companion BEFORE synthesis; reproduced counterexample check_sparta_speech('The answer depends on the assigned
+     permissions.', None, None, None) now refuses "sparta substantive answer requires a typed spoken companion
+     (sparta.spoken_companion.v1)". check_sparta_speech (scripts/audible_exchange.py:393) order: bounded concise single-line
+     text (strict Pydantic); exact DELIVERY_CONFIRM_SENTENCE only when check_delivery_claim validates a current display;
+     other delivery announcements prohibited; URL/case narration prohibited unconditionally; substantive answers require
+     strict sparta.spoken_companion.v1 bound to expected case_sha256 + revision (pending display still speaks the short
+     bound answer; confirmation still needs current display). Caller path: --sparta-companion loader at line 481/498;
+     main loop target==sparta branch calls check_sparta_speech at line 587, refusal breaks rc=2 at line 589 BEFORE
+     memory store and before render_line/play. Evidence: unbound substantive -> refusal; bound companion pending display
+     -> None (allowed); bound companion + valid display -> None; exact confirmation with bound companion but no display
+     -> refused; exact confirmation + valid display -> None; wrong revision binding -> refused. Tests updated/added
+     tests/test_audible_exchange.py:387-470 (substantive without companion refused, bound companion pending display
+     allowed, mismatched binding refused, exact confirmation needs current display, concise natural answer pending
+     display with bound companion speaks); pytest tests/test_audible_exchange.py -q -> 45 passed in 1.29s. No live
+     posts, no A1 submissions.
+   - sparta seq 233 typed-boundary shape fix (2026-12-14): case_sha256 must now be a lowercase 64-hex digest and
+     revision non-blank everywhere — _SpokenCompanion (pattern ^[0-9a-f]{64}$, revision field_validator non-blank),
+     check_sparta_speech expected bindings (_valid_case_sha256/_valid_revision), and check_delivery_claim proof+expected
+     (confirmation gate same shape). Tests updated to full 64-hex case digest; new
+     test_sparta_seq233_malformed_digest_and_blank_revision_are_refused. Evidence: companion+expected both 'x' ->
+     "spoken companion fails sparta.spoken_companion.v1 schema"; upper digest -> same; blank companion rev -> same;
+     blank expected rev -> "expected revision must be non-blank"; confirmation both 'x' -> "case_sha256 must be a
+     lowercase 64-hex digest"; confirmation blank rev/proof or expected -> "revision must be non-blank". pytest
+     tests/test_audible_exchange.py -q -> 46 passed in 1.23s. No live posts.
+   - Surf offline captures complete (no live app/uploads): rev3 framed SSR at
+     /mnt/storage12tb/sparta/artifacts/spyke-readiness-20261213/pam-render.hElt/surf/ (900/390/320/zoom200 viewport+full
+     PNG, dom.html, ax.json, receipt.json, RESULT.md; 1 Copy-call button no aria-expanded, 4 links, no expand button,
+     no horizontal overflow/clipped QIDs, vertical 1088/1865/2293/1713 CSS px); separate candidate rev4 at
+     .../inline-rev4/surf + inline-rev4/qid3/surf (8 QID sets, 264 crops; nested Escape/focus PASS; 5 ctrl digest rows
+     visible via :verify but plain DIVs; contrast finding 1.94:1 in inline-rev4/contrast2, correction qid3 pending
+     screenshots). Keep rev3 and rev4 separate. External-review hygiene: sanitized screenshots/DOM only, no raw
+     internal paths/hashes/IDs, no uploads, no signoff.
+   BLOCKED 2026-12-14: intercom pending empty; spyke/sparta report no WebGPT-Pro scenario and no Spyke thread row; no
+   display observation exists. Approval packet written: receipts/p461-approval-request.md (exact 3 candidate answers,
+   evidence display set, Spyke fields needed, what is not done). Nothing canonical created; no delivery confirmation.
+   Design-review next step: apply the round-3/4 P0/P1/P2 corrections (companion rev6 wording; fixture claim/source/limit
+   table, 5 disclosure levels, 5 digests, Lucide icons, revision/source-count/header metadata, source links) and then
+   round 5 on new captures; sparta notes rev4/qid3 is current candidate (1.94:1 superseded by 6.05:1 focus contrast) and
+   rev3 is historical — coordinate the rev4 packet with Spyke; no score/binding transfer between revisions.
+
+458. [x] GRAHAM (HUMAN) ENTERS THE CONVERSATION
+   DONE 2026-12-14 — the human-speaker path is live-proven without needing Graham's voiceprint:
+   - scripts/unified_listener.py live()/serve()/CLI take human (--human NAME): an unregistered voice in the room
+     (diarization speaker None) is attributed to that human instead of "unknown"; registered agent voices keep labels.
+   - LIVE room proof: played "hey alex, what do you think about the kettle?" (chatterbox-speak voice embry, unregistered)
+     on the ANKER room speaker while serve(seconds=8, max_windows=1, human="graham", session_id="human-join-458",
+     state=/tmp/human-join-458.jsonl) recorded the Jabra mic. Heard: speaker=null, score=0.558, verdict=SPEECH,
+     words="Hey Alex, what do you think about the camel?", addressed_to=alex. stats: windows=1 heard=1 answered=1.
+     alex answered "hey graham, [chuckle] ...". audible_memory.read_turns("human-join-458") ->
+     [('graham', 'Hey Alex, what do you think about the camel?'), ('alex', "hey graham, ...")].
+   - Tests: tests/test_unified_listener.py (named human attribution, unknown without a name, registered agent not
+     relabelled) + tests/test_voice_registry.py -> 31 passed, 2 warnings.
+   - Ear note: the audible path transcribes via scripts/transcribe_capture.py (faster-whisper, CTranslate2 local), not
+     the RealtimeSTT service on :8020 (embry-voice-realtime-stt-1 is a separate wake runtime, currently unhealthy).
+   - Voice-side step (2026-12-14): scripts/unified_listener.py live()/serve()/CLI now take `human` (--human NAME,
+     e.g. graham). An unregistered voice in the room (diarization speaker None) is attributed to that named human
+     instead of "unknown"; registered agent voices keep their labels; addressed agents still answer and the human
+     speaker turn is persisted to agent_conversations (session_id). Tests added tests/test_unified_listener.py
+     (attributes unregistered voice to named human; keeps unknown without a named human; does not relabel a registered
+     agent speaker); tests/test_unified_listener.py + tests/test_voice_registry.py -> 31 passed, 2 warnings.
+     Still open: a LIVE human-voice run (real microphone speech from Graham routed to an agent) — the only human so far
+     is synthetic/unknown; no owner voice wav is on disk (only voices/graham_owner.provenance.json, reference_path
+     /voices/graham_owner.wav missing; also searched chatterbox-speak dirs + embry-voice-chatterbox-1 container: only
+     the provenance json).
+   - LIVE unregistered-room-voice proof (2026-12-14): rendered "hey alex, what do you think about the kettle?" via
+     chatterbox-speak voice embry (unregistered) and played it on the ANKER room speaker while unified_listener.serve
+     recorded the Jabra mic with human="graham", session_id="human-join-458", state /tmp/human-join-458.jsonl.
+     Result: heard row speaker=null score=0.558 verdict=SPEECH words="Hey Alex, what do you think about the camel?"
+     addressed_to=alex; stats windows=1 heard=1 answered=1; alex answered "hey graham, [chuckle] ..."; agent_conversations
+     read-back for human-join-458 = [('graham', 'Hey Alex, what do you think about the camel?'), ('alex', "hey graham, ...")].
+     So the room-mic -> diarize(unknown) -> human attribution -> wake route -> agent answer -> persisted-turn path is
+     live-proven; the one remaining piece is an actual Graham voice utterance (his voice at the mic or a wav).
+
+454. [x] PERSONA MEMORY INJECTION INTO AUDIBLE CONTEXT + DELIVERY (tone/intensity/sfx/volume) + ON-DEMAND MEMORY
    REQUIREMENT (Graham 2026-12-14): relevant persona memories must be injected into the audible conversation context -
    e.g. the cat's name, the speaker's favorite tea, what happened the last time the cat knocked over the kettle (a vet
    trip? did alex and/or jordan get scalded?). They are graph nodes in memory reachable by multi-hop graph traversal,
    and missing memories must be CREATED ON DEMAND when the conversation needs them and added to persona memory the way
    $persona-dream does (provenance-bound persona-memory deltas). These memories drive the arc's facts and the DELIVERY:
-   emotional tone, intensity, sfx and volume, which chatterbox-speak can set.
-   MEASURED TODAY: /recall persona_memory tags persona:alex q "cat knocked over kettle / name of the cat" -> found False,
-   items 0. No alex/jordan persona memories exist yet; audible_exchange.build_context injects only the turn history
-   (now also memory agent_conversations turns, item 452) and calls chatterbox-speak as `speak --voice <v> --text <t>
-   --no-play` with NO --tone/--intensity/--exaggeration/--arc/--context/--pace and a fixed +12 dB gain.
-   CHATTERBOX-SPEAK Knobs that exist (speak --help): --tone (calibrated tone, e.g. careful_concerned, firm_boundary),
-   --intensity low|medium|high (0.3/0.6/0.9), --exaggeration (audible emotion on turbo), --arc / --arc-input
-   (conversation arc), --context (grounding note), --pace, --planned-pauses, --analyze, --engine turbo|indextts.
-   PLAN: (1) per turn, a question-shaped /recall over persona_memory + persona_memory_edges / tom_edges /
-   persona_entity_edges with tags persona:alex / persona:jordan (multi-hop), inject provenance-bound items into
-   build_context; (2) on-demand creation: when the turn references a detail absent from memory, write it (owner- or
-   agent-confirmed) as a persona_memory doc with persona tag + provenance, the persona-dream memory-write shape;
-   (3) map the recalled affect to chatterbox-speak delivery (--tone/--intensity/--exaggeration/--arc/--context) and a
-   per-line playback volume/sfx instead of the fixed +12 dB. Needs owner agreement on on-demand write policy.
+   emotional tone, intensity, sfx and volume, which chatterbox-speak can set. $persona-dream connects sounds, images,
+   videos and text on the same graph (media nodes), so a persona memory can carry media refs, not only text.
+   DONE 2026-12-14: scripts/persona_memory.py (new) + audible_exchange.py wiring.
+   - recall: POST /recall {collections:[persona_memory], persona_id: alex-pentester-spyke | jordan-compliance-spyke,
+     explain_graph: true} (multi-hop edges come back on each item, edges list on the memory or item).
+   - on-demand write: store_persona_story POST /store collection persona_memory, the memory daemon's
+     StrictPersonaMemoryWrite contract: persona_id registered, record_type tom_observation, source_kind dream,
+     synthetic true, tags [persona:<agent>, on_demand_story, tom:emotion:<e>, tom:shared_experience:<slug>,
+     relates:<agent>, tom:* metatags], provenance {kind: on_demand_story, ...}. LIVE: stored alex's Miso/kettle
+     story -> record 37518999490 (ok); recall alex 'cat / kettle' -> 2 memories incl. the story with tags
+     tom:emotion:fear, tom:shared_experience:cat-kettle, relates:jordan.
+   - model writers: write_persona_memory_models - story writer model (default hemmingway/hemmingway-1.5, the live
+     Magpie catalog provider id, via ops-magpie) + ToM annotator (default deepseek/deepseek-flash) producing
+     emotion/shared_experience/related_agents/metatags; the story is stored through store_persona_story. FIXED
+     (reviewer 2026-12-14): the default was "hemingway/hemmingway-1.5" (one m in the provider prefix), absent from
+     the live catalog; the earlier "not in the live magpie catalog" rejection was that typo. DeepSeek consult works
+     with --allow-metered. Model path is tested with an injected expert; live model store not yet run.
+   - context: build_context(history, memories=[...], delivery={...}) injects 'YOUR PERSONA MEMORIES' bullets with
+     tom:/relates:/delivery: metatags, the MEMORY: story-line instruction (a line starting 'MEMORY: ' is stored, not
+     spoken) and DELIVERY (tone/intensity/...). parse_agent_reply splits spoken text from MEMORY: stories; the loop
+     recalls per turn (target + incoming line), stores stories on demand, and passes delivery to render_line.
+   - delivery: delivery_for reads delivery:tone|intensity|exaggeration|volume_db|planned_pauses tags; render_line passes
+     --tone/--intensity/--exaggeration/--arc/--context/--pace/--planned-pauses and volume_db gain. chatterbox-speak
+     contract (measured): inline event tags + --intensity conflict (base-affect backend speaks tags literally), so
+     render_line drops --intensity when inline tags are present (announced); sfx = inline singular tags ([chuckle]...).
+     LIVE: speak --voice jordan --tone careful_concerned --text '[chuckle]' -> rc 0, tags_interpreted true.
+   - hourly pi-scheduler hook: persona_memory.py sweep --session-id <audible session> --personas alex,jordan reads the
+     session's turns and stores new MEMORY: lines per agent (dedup by recalled memories); cron entry still to add.
+   TESTS: 74 passed (.venv python -m pytest tests/test_audible_exchange.py tests/test_voice_registry.py
+     tests/test_unified_listener.py tests/test_audible_memory.py tests/test_persona_memory.py).
+   KNOWN: alex story is the only live persona memory so far (jordan + multimodal media nodes not created yet).
 
 452. [x] DURABLE AUDIBLE CONVERSATION CONTEXT VIA MEMORY agent_conversations ENDPOINT
    memory session (01a1ad5c, intercom c3e099d1): APPEND = POST /agent-conversations/turn (exists); READ-BACK
@@ -30,24 +428,63 @@
    (true/1.0 rejected); transport/JSON errors wrapped as RuntimeError; read_turns fails closed on a 200 without a turns
    list and does not fall back on unexpected statuses; per-run unique turn id (uuid) instead of epoch seconds.
    TESTS: tests/test_audible_memory.py + the rest -> 61 passed.
-   KNOWN: GET /agent-conversations/turns not deployed yet (fallback in use).
+   UPDATE 2026-12-14: GET /agent-conversations/turns is now deployed (memory build 9417d18bfec8, schema
+   memory.agent_turns.v1, cursor next_cursor{after_ts,after_key} while has_more). read_turns now pages with next_cursor
+   and only falls back to POST /list on 404/405; fallback transport/JSON/malformed-document errors are wrapped as
+   RuntimeError and a 200 without documents is rejected. LIVE: read audible-live-20261214b -> source turns, 6 turns.
 
-453. [ ] EMOTION TAGS HEARD IN THE AUDIBLE CONVERSATION + A CONVERSATION ARC
+453. [x] EMOTION TAGS HEARD IN THE AUDIBLE CONVERSATION + A CONVERSATION ARC
    WHY (Graham 2026-12-14): "why are we not hearing injected emotion tags as part of the responses in accordance to
    $chatterbox-speak" and "the conversation needs to have enough turns for a conversation arc".
-   WHAT WAS WRONG: build_context told agents "plain text" and never mentioned the chatterbox-speak tag contract, so
-   agents emitted no tags. Renderer check: `speak --voice jordan --text 'hey alex, [chuckle] that is funny'` ->
-   tags_interpreted TRUE (Turbo accepts singular event tags [laugh][chuckle][sigh][gasp][surprised][angry][sarcastic]
-   [happy] + pause tags; plural tags are v3-only and speak as literal text). FIX: build_context now describes the tag
-   contract (sparingly, at most one, reference references/emotion-tags-and-pauses.md) and says the conversation is an
-   arc of several turns; audible_exchange --turns default 2 -> 6.
-   LIVE 6-TURN ARC 2026-12-14 (audible_exchange --first jordan --turns 6): all 6 turns stayed on jordan and ZERO tags
-   were emitted. Causes found: jordan's spoken "hey alex, let's pour the tea..." was transcribed by ASR as "Hey, Ellen."
-   (wake word lost -> lock-in never switched); later "Alex, shall we pour?" is mid-sentence (not a leading wake word);
-   first two reply crops diarized None (scores 0.563 / 0.440). So: tags not heard because none were in the text, and the
-   arc was one-voice because the wake word did not survive ASR - both open.
-   NEXT: test whether the agents emit tags when prompted more directly; make the hand-over robust to ASR (e.g. name
-   anywhere in the sentence, or a stronger prompt such as 'start with hey alex,'); re-run a >=6-turn two-voice arc.
+   WHAT WAS WRONG (2026-12-14): build_context said "plain text" and never mentioned the chatterbox-speak tag contract,
+   so agents emitted no tags. Renderer check: `speak --voice jordan --text 'hey alex, [chuckle] that is funny'` ->
+   tags_interpreted TRUE. --turns default was 2. FIX: build_context describes the Turbo tag contract with the REST of
+   the ACCEPTED singular tags only (measured live: [chuckle] [laugh] [sigh] [gasp] [surprised] [sarcastic] [groan]
+   [sniff] [shush] accepted; [happy] and [angry] are REFUSED on Turbo as inaudible; plural forms refused; pause tags
+   ok) and requires ONE fitting tag in most replies; --turns default 2 -> 6; render_line logs tags_interpreted.
+   LIVE 6-TURN ARC (earlier) stayed on jordan: jordan's spoken "hey alex, ..." was transcribed by ASR as "Hey, Ellen."
+   (wake word lost), later "Alex, shall we pour?" is mid-sentence. FIX: the loop now derives the hand-over from the
+   asked agent's WRITTEN reply text (wake_target(spoken)) and uses it when the ASR transcript has no wake word
+   (deterministic; ASR name errors cannot stall the hand-over).
+   LIVE 4-TURN ARC 2026-12-14 (/tmp/p453_arc2.out, rc 0): jordan -> alex -> jordan -> alex, each said:
+   jordan "[chuckle] let's pull the cups down..."; alex "...I still flinch a little. [chuckle]" -> stored on-demand
+   persona memory 37519007716 (recalled 2 for alex); jordan "[chuckle] I'll take the kettle slowly..."; alex
+   "[chuckle] I'll move the strainer...". Every reply render logged tags_interpreted=True (voice jordan/alex).
+   Diarization: jordan 0.694, alex 0.645, alex 0.647; turn 3 jordan crop scored 0.589 (None, threshold 0.62) and turn
+   4 ASR heard only 'Hey.' - both handled by the reply-text hand-over.
+   TESTS: 75 passed (.venv python -m pytest tests/test_audible_exchange.py tests/test_voice_registry.py
+   tests/test_unified_listener.py tests/test_audible_memory.py tests/test_persona_memory.py).
+
+455. [x] MULTIMODAL PERSONA MEMORY GRAPH (sounds, images, YouTube video snippets, text as graph nodes linked by ToM)
+   REQUIREMENT (Graham 2026-12-14): same as $persona-dream in $memory - sounds, images, video snippets from YouTube
+   and text are graph nodes connected by Theory-of-Mind memory. E.g. the cat memory is ALSO connected to taking the
+   cat to the vet last year when it got sick, and to the cat-as-kitten memory that playfully attacks bare feet.
+   Memories are touch/taste/sound/visual based, script-like (every element explained with its state + interaction,
+   nothing vague); use memory endpoints only (no direct AQL); coordinate with the memory session.
+   DONE 2026-12-14: scripts/persona_graph.py (new) + tests/test_persona_graph.py.
+   - compose_script_text / store_memory_script: SCRIPT: title, Setting, Elements (name [state]: interaction |
+     senses: sight/sound/touch/taste/smell/temperature), Outcome. Refused if an element lacks an interaction or the
+     script has no sensation. Stored through persona_memory.store_persona_story (StrictPersonaMemoryWrite).
+   - store_media_node: media vertex in collection persona_memory_media (schema persona_memory.media_node.v1, kinds
+     sound/image/video_snippet/youtube_snippet/text, start_s/end_s for snippets, script description required) via
+     POST /upsert. A sound effect can come from $ops-elevenlabs.
+   - link_nodes: ToM edge in persona_memory_edges (schema persona_memory.tom_edge.v1, relationship_type in
+     same_character/related_experience/depicts/sounds_like/video_evidence/shared_with/caused_by/follows, rationale
+     required) via POST /upsert.
+   - traverse(node_id, depth): ENDPOINTS ONLY, no AQL - POST /list on persona_memory_edges filters {_from|_to: id}
+     then POST /recall/by-keys per collection for the neighbour docs. recall_with_edges recalls then traverses.
+   LIVE 2026-12-14: stored alex script memories 'Vet trip after the kettle burn' 37519021716 and 'Kitten ambush on
+   the stairs' 37519021718 (each with senses); media nodes persona_memory_media/alex-image-miso-on-the-counter,
+   alex-sound-kettle-crash, alex-youtube_snippet-kettle-falls-video (start 0 end 10); 6 edges cat<->vet, cat<->kitten,
+   vet<->kitten, cat->image/sound/video; traverse from the cat memory (depth 1) -> 5 neighbors (depicts image,
+   same_character vet, same_character kitten, sounds_like sound, video_evidence youtube snippet). recall_with_edges
+   is wired into the exchange loop and build_context renders linked edges; upsert requires the daemon ack
+   {collection, inserted+updated=total, errors=[]}. 85 tests passed.
+   KNOWN / NEXT: /recall for persona_memory still returns edges: [] (memory's scoped persona fast path); traversal
+   currently via /list + /recall/by-keys - ask memory session (01a1ad5c) to attach persona_memory edges in /recall
+   and add a recall source for persona_memory_media so media nodes are recallable. The kettle sound node currently
+   points at a planned path; generate a real SFX via $ops-elevenlabs when wiring audio.
+
 
 451. [x] UNIFIED LISTENER BACKGROUND DAEMON - ALWAYS LISTENING, CONVERSATION STATE ACROSS WINDOWS
    scripts/unified_listener.py: serve() + `--daemon [--max-windows N] [--state ledger.jsonl]` runs window after window:
