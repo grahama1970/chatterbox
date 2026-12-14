@@ -16490,13 +16490,18 @@ t
    Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
 
 
-449. [ ] LAND 445-448 (audible agent conversation) ONCE THE REVIEWER RETURNS A CLEAN VERDICT
-   Three reviewer passes FAILed and each defect was fixed (fail-closed ask/render/capture; expected-vs-observed speaker;
-   strict wake words incl. "Hey Jordan."; original-time-base diarization; fail-closed unified live mode; named
-   observed speaker without a voice map fails loudly). 34 tests pass (.venv python). Waiting on the receipt +
-   review_verdict capture, then: gh-land --reviewer-receipt <path> NEXT.md scripts/audible_exchange.py
-   scripts/voice_registry.py scripts/unified_listener.py tests/test_audible_exchange.py tests/test_voice_registry.py
-   tests/test_unified_listener.py
+449. [x] LAND 445-448 (audible agent conversation) ONCE THE REVIEWER RETURNS A CLEAN VERDICT
+   LANDED 151c76197166b92b120b733338cadf6db609d676 on origin/main:
+     scripts/audible_exchange.py, scripts/voice_registry.py, scripts/unified_listener.py,
+     tests/test_audible_exchange.py, tests/test_voice_registry.py, tests/test_unified_listener.py, NEXT.md
+   REVIEWER: after 8 FAILs (each a real defect, all fixed), 9th pass PASS - /tmp/chatterbox-445i-review.log
+     VERDICT: PASS, receipt /tmp/chatterbox-445i-receipt.json, review_verdict.py rc 0 verdict_captured.
+   TESTS: .venv/bin/python -m pytest -q tests/test_audible_exchange.py tests/test_voice_registry.py
+          tests/test_unified_listener.py -> 41 passed, 2 warnings in 2.92s.
+   FIXES ON THE WAY: fail-closed ask/render/capture/ASR; sender `from` must match the asked session; expected partner vs
+   observed speaker kept separate; strict shared wake matcher ("Hey Jordan." ok, "Jordan is right"/"heyjordan" not);
+   diarization in the original file time base with per-window preprocessing and exact sample-derived timestamps; the
+   unified live listener fails on recorder error, tiny file, no speech, unanswered ask, render/play failure.
 
 448. [x] A LIVE ALEX-JORDAN CONVERSATION WITH A SPOKEN WAKE-WORD SWITCH
    LIVE RUN 2026-12-14, /tmp/audible-1797260707/watch.jsonl (live watcher stopped for the run, .venv python, 3 turns):
