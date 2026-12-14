@@ -16490,6 +16490,28 @@ t
    Suites: system python3 496 passed; .venv 488 passed, 2 skipped; tests/test_play_watcher_report.py 54 passed.
 
 
+443. [x] THE REPLY LEG FIRES FOR A VOICE IN THE ROOM - PROVEN WITH A SYNTHETIC VOICE (NOT A HUMAN REPLY)
+   WHY THIS ITEM EXISTS: every reply_measured row this lane ever produced had been either bleed or a misclassification, so
+   the detector had never been shown to fire for an actual VOICE in the room. Graham pointed out the reply leg could be
+   exercised with a generated voice instead of waiting for a person.
+   EXPERIMENT 2026-12-14, live unit stopped, scratch log /tmp/p443/scratch.jsonl, watcher on the Jabra mic and watching
+   only the Jabra sink:
+     prompt played on the Jabra sink (watched),
+     then a synthetic voice (espeak-ng, "I don't know, what do you think?") played from the ANKER speaker - an UNWATCHED
+     sink, so it is a voice in the room, not a counted playback.
+   RESULT:
+     09:12:21  playback_ignored (the Anker playback, correctly not counted as the prompt)
+     09:12:28  reply_measured  playbacks_in_session 1  span 2.603  reaction_present True
+               reply start 3.94s dur 2.06s rms 0.01161
+               word_check: SPEECH  words "I don't know what to do you think."  band 0.719  periodic 0.512
+   WHAT THIS SETTLES: the reply leg works - mic -> capture -> detector -> ASR transcribes a voice in the room correctly,
+   and the watched-sink filter keeps a playback from another speaker from being counted as the prompt. The instrument is
+   not deaf to a voice.
+   WHAT IT DOES NOT SETTLE, and why a human is still needed: this is SYNTHETIC audio. It is our own signal, not a person
+   reacting, so it can never be a usable human reply (items 431/432) and it stays in a scratch log, not the live one.
+   A synthetic voice proves the detector fires; only a person proves someone reacted.
+   Suites unchanged (no code change).
+
 439. [x] THE INVALID-SPAN ROW ASSERTS AN INSTRUMENT FAULT WITHOUT MEASURING ANYTHING - ONE OF THE TWO LIVE CASES SHOWS NO PLAYBACK AUDIO AT ALL
    WHY, from the day readout: 66 sessions carry unmeasurable_invalid_span. Most predate item 419's counted-stream fix (45 of
    them in the 11:00 hour alone), but TWO postdate the running build (mechanism start 12:32:37):
