@@ -787,3 +787,86 @@
          captured. The tool cannot tell whether a person spoke - only the confirmation can, and there is none for this
          row, so it stays awaiting rather than usable. This run produced no candidate reply_measured row at all.
          If the operator DID speak during this window, this counts as attempt 1 of the 3-strike REFUTE escalation.
+
+462. [ ] VOICE ENROLLMENT + "WHO AM I SPEAKING WITH" (supersedes the blanket --human attribution from 458)
+   GOAL (Graham 2026-12-15): an unknown voice is asked to identify itself; a spoken enrollment learns the voiceprint and
+   seeds speaker-scoped memories in $memory; known voices are recognised without asking.
+   RESEARCH (brave-search 2026-12-15): Resemblyzer reliable from >=2.63 s clips, 1-1.5 s unreliable
+   (ceur-ws.org/Vol-4164/paper7.pdf); GE2E "short" = <4 s (arxiv 2011.04896); EER -37% from 1->10 enrolled
+   utterances, gains level off after ~5 (Microsoft TI-SV triplet paper); 3-utterance few-shot works and neutral-only
+   enrollment degrades on emotional speech (Interspeech 2025 chen25); phoneme-diverse enrollment needs fewer clips
+   (Springer phoneme-based enrollment selection); TI (free speech) fits conversation enrollment (TD/TI-SV survey).
+   DESIGN: 6 prompts, each answer >=4 s, ~30-40 s total, Jabra mic; mixed content (free description, one emotional
+   answer, counting, one phonetically rich read sentence); average d-vectors over 5 clips, hold 1 out; accept only if
+   holdout matches clearly above the 0.558 unknown score and does not match alex/jordan/sparta; add later confident
+   matches to adapt. Answers stored via memory /store tagged speaker:<name>, user:<name>, facts verbatim; read-back
+   confirmation before final.
+   DEPENDENCIES: memory /speaker/resolve -> 404 on :8601 (chatterbox decides locally until deployed); a human persona
+   id must be registered by the memory session (PERSONA_ID knows alex/jordan/embry/sparta only).
+   OWNER DECISIONS OPEN: (1) who may enroll (owner only vs guests kept separate), (2) keep raw enrollment wav or
+   voiceprint only, (3) accept the 6 prompt types.
+   PROMPTS DOUBLE AS SEED PERSONA MEMORIES (Graham 2026-12-15): each prompt asks for a >=4 s free answer that is also
+   one memory facet, stored verbatim (facts unchanged) via memory /store tagged speaker:<name>, user:<name>,
+   memory:<facet>, after read-back confirmation:
+     1 identity      "Tell me your name and what you'd like us to call you."
+     2 household     "Who lives with you - people and pets - and tell me a little about each."
+     3 preferences   "How do you like your tea or coffee, and what's a food you always come back to?"
+     4 work/now      "What are you working on these days, and what's the hardest part of it?"
+     5 emotional     "Tell me about something that made you really happy or really annoyed recently." (emotion
+                     coverage for the voiceprint; tom:emotion:* tag from the ToM annotator, story text unchanged)
+     6 holdout+phonetic "Read this aloud: 'The quick brown fox jumps over the lazy dog while Miso naps by the kettle.'"
+                     (phoneme-rich, held out for the match check; not stored as a memory)
+   Prompts 1-5 build the voiceprint AND seed memories; 6 verifies the voiceprint only.
+   DELIVERY (Graham 2026-12-15): enrollment is run BY AN AGENT VOICE with SIMULTANEOUS TEXT - each prompt is spoken
+   (chatterbox-speak, agent's own voice) and the same text is shown at the same time; the user's transcribed answer is
+   shown back as text too, so the human can see what was heard and correct it before the read-back confirmation.
+   Text surface = the chat/display owned by spyke (chatterbox sends the text alongside playback; no new UI in chatterbox).
+   WEBGPT-PRO DESIGN (2026-12-15, receipt ops-magpie-8b182ad38595 via :3436, answer receipts/p462/webgpt_pro_enrollment.answer.md):
+   - Setup choice first: voice-only vs voice+memories; skip/correct/stop always allowed.
+   - 6 core: (1) what to call you, (2) topics to leave for you to raise (boundaries), (3) one person or pet,
+     (4) how one regular part of your day goes, (5) a small thing that brightens your day (uplifting cue),
+     (6) how we should respond when you're under pressure (+ optional "a topic/situation where you'd want that").
+   - Separate spontaneous voice check: "describe an everyday object and how you use it" (~8-12 s), held out, never memory.
+   - Optional later: humour (when welcome / never joke about), a meaningful place, an important date.
+   - Drop the ">=4 s per answer" rule; extra audio comes from neutral description/reading, never more disclosure.
+   - Pangram holdout is not a reliability check (read vs spontaneous speech raises Resemblyzer error); calibrate
+     thresholds on Jabra recordings incl. other people, agent playback, short wake commands; keep an "uncertain" outcome.
+   - One host agent, restrained delivery (no [chuckle]/[sigh] during enrollment); acknowledge vs explicit save-confirm.
+   - Memory: store confirmed transcript verbatim + spans; tom:emotion:stressed is a CONDITION, not agent tone; boundaries
+     loaded before every generation, not via vector recall; number guard insufficient (negation/"used to"/subject swaps).
+   - Stack checks: webrtcvad needs 8/16/32/48 kHz (not 44.1); Resemblyzer 16 kHz; exclude agent playback by provenance.
+     CHECKED 2026-12-15: no rate bug in chatterbox. voice_registry._embed (scripts/voice_registry.py:56) and diarize
+     (:136, preprocess_wav(seg, source_sr=sr)) resample to 16 kHz before resemblyzer's internal webrtcvad; live read-back:
+     24000 Hz and 44100 Hz wavs both embed to dim 256. An uncertain outcome already exists: MIN_SCORE 0.62, MIN_MARGIN 0.06
+     (voice_registry.py:52-53). Remaining: those thresholds are uncalibrated on Jabra recordings of humans.
+
+PARKED (Graham 2026-12-15) — not a checkbox item, do not work on:
+- CAMERA FACE SIGNATURE via $ops-camera as a second identity factor beside voice. Idea: ~20 frames of the owner vs empty
+  chair vs another person, measure local face-embedding separation under the rig lighting; drop if not clearly separated.
+  Iris at 8-10 ft on the ZV-E10 judged unrealistic (unmeasured). ops-camera SKILL.md:27 warns face detections are unstable.
+   DECIDED (Graham 2026-12-15): ENROLLMENT AUTHORITY - Graham (owner) enrolls himself; a guest may enroll ONLY with
+   Graham's authorization. Implementation rule: guest enrollment starts only after the owner's voice is verified in the
+   same session (owner present and matched above threshold, or an explicit owner approval on the display); otherwise the
+   unknown voice is asked who they are, kept as speaker=unknown, nothing is enrolled and no memory is stored. Guest
+   memories are scoped to the guest (speaker:<guest>), never mixed into Graham's. Still open: keep raw wav vs voiceprint
+   only; accept WebGPT-Pro's 6 questions + voice check.
+   MEMORY SESSION (2026-12-15): /speaker/resolve 404 root cause = _speaker router (src/graph_memory/service/app/_speaker.py:74)
+   never included in app/__init__.py. Memory owns the fix (clone /mnt/storage12tb/mm-speaker, +2 lines, mounted-route test),
+   cross-provider review -> gh-land -> deploy -> runs chatterbox probe (0.9 known / 0.3 unknown) and sends responses.
+   WRITE SHAPE (memory's recommendation, adopted): persona_id = listening agent persona (e.g. embry), author="human",
+   speaker_id="graham", tags speaker:graham, user:graham, memory:<facet>; 'graham' already in config/persona_registry.json.
+   Guests: speaker_id "guest:<slug>", never registered as persona ids.
+   VERIFIED LIVE (2026-12-15): memory service_sha 943d72aaf760...; /speaker/resolve 0.9 -> 200 known
+   (single_candidate_above_threshold, tags persona:embry/speaker:graham/user:graham); 0.3 -> 200 unknown
+   (top_candidate_below_threshold). "known" is routing metadata, NOT an authorization grant (reviewer caveat) - owner gate
+   stays in chatterbox. /store persona_memory enrollment shape: source_kind="session" (Literal profile|session|dream|ingest,
+   memory src/graph_memory/persona_memory.py:79), record_type tom_observation, author human, speaker_id graham, synthetic
+   false for real answers. Probe doc stored=true _key 37527484842 (synthetic test record, tag enrollment_probe); recall
+   "What does Graham prefer to be called?" tags speaker:graham -> returns it, speaker_id graham.
+   BUILT 2026-12-15 (decision core, not yet the live flow): scripts/voice_enrollment.py - may_enroll (owner / guest:<slug>
+   only with owner verified or approved), build_voiceprint (>=3 clips averaged, holdout must clear 0.558+0.05, refuse
+   agent-voice collision >=0.62, refuse NaN), resolve_request/resolve_speaker (memory /speaker/resolve; routing only),
+   enrollment_memory (verified store shape, verbatim, voice_check never stored). tests/test_voice_enrollment.py: 14 passed
+   with test_voice_registry. Live: resolve_speaker 0.9 -> "known". RETAIN_RAW_AUDIO=False and PROMPTS=WebGPT-Pro set are
+   placeholders pending Graham. Remaining: listener wiring (spoken prompt + text to spyke display, capture, confirm),
+   live Jabra enrollment.
