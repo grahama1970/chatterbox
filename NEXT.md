@@ -888,3 +888,10 @@ PARKED (Graham 2026-12-15) — not a checkbox item, do not work on:
    author="human"; otherwise post as the agent with explicit "Heard: ..." wording, never misattributed. All grants on the
    old engagement expired; enrollment needs its own engagement open in the browser + a fresh grant (operator human-session
    POST /api/engagements/{eid}/chat/grants). Do NOT feed Spyke from /tmp JSONL (unauthenticated ingress).
+   LANDED 2026-12-16: 70e8bbad0ef655644916b77bf30c35ae9a5fb62d on origin/main (enrollment flow, registry humans,
+   tests; deepseek review PASS). SPYKE POSTER BUILT: scripts/spyke_enroll_display.py - uuid7 exchange/txn ids, stages the
+   prompt WAV into SPYKE_MEDIA_DIR, posts prompt text + audio atom with Bearer SPYKE_ENROLL_GRANT to
+   /api/engagements/{SPYKE_ENROLL_ENGAGEMENT_ID}/chat/messages; heard transcript posted as agent "Heard: ..." row
+   (never attributed to the human); missing grant fails closed. voice_enrollment._say_and_show/_heard use it when the env
+   vars are set. tests: 25 passed (spyke poster + enrollment flow + registry). REMAINING: unknown-voice "who am I
+   speaking with" prompt in serve()/live; fresh Spyke engagement+grant (owner browser session); live Jabra enrollment.

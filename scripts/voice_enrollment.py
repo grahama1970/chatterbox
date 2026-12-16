@@ -190,18 +190,34 @@ def _show(rec: dict, display_log: str = DISPLAY_LOG) -> None:
         f.write(line + "\n")
 
 
+def _spyke_display_ready() -> bool:
+    import os
+    return bool(os.environ.get("SPYKE_ENROLL_GRANT") and os.environ.get("SPYKE_ENROLL_ENGAGEMENT_ID"))
+
+
 def _say_and_show(host: str, text: str, display_log: str = DISPLAY_LOG) -> None:
-    """Speak `text` in the host agent's voice and show the same text at the same time (shown before playback)."""
+    """Speak `text` in the host agent's voice and show the same text at the same time (shown before playback).
+    With a Spyke enrollment grant in the environment the prompt is also posted to Spyke's chat display with its audio."""
+    import os
     import pathlib
+    import wave
     import audible_exchange as ax
     _show({"display": {"agent": host, "text": text}}, display_log)
     wav = pathlib.Path(f"/tmp/enroll-prompt-{host}.wav")
     p = ax.render_line(text, wav, voice=ax.voice_for(host))
+    if _spyke_display_ready():
+        import spyke_enroll_display as sed
+        with wave.open(str(p)) as w:
+            dur = w.getnframes() / float(w.getframerate())
+        sed.post_prompt(text, p, host, dur)
     ax.play_line(p, ax.JABRA_OUT)
 
 
 def _heard(text: str, facet: str, display_log: str = DISPLAY_LOG) -> None:
     _show({"heard": {"facet": facet, "text": text}}, display_log)
+    if _spyke_display_ready():
+        import spyke_enroll_display as sed
+        sed.post_heard(text)
 
 
 def main(argv: list[str] | None = None) -> int:
