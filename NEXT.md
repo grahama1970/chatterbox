@@ -895,3 +895,9 @@ PARKED (Graham 2026-12-15) — not a checkbox item, do not work on:
    (never attributed to the human); missing grant fails closed. voice_enrollment._say_and_show/_heard use it when the env
    vars are set. tests: 25 passed (spyke poster + enrollment flow + registry). REMAINING: unknown-voice "who am I
    speaking with" prompt in serve()/live; fresh Spyke engagement+grant (owner browser session); live Jabra enrollment.
+   LANDED 2026-12-16: cbb643c5b4f227f743edd207341e0366ea485c7c on origin/main (Spyke chat poster + wiring; deepseek PASS).
+   UNKNOWN-VOICE ASK BUILT: unified_listener.serve(ask_unknown=True) / --ask-unknown - an unrecognized voice (speaker None,
+   no human flag, no wake word) gets "Who am I speaking with?" spoken once in the host voice; the next reply is parsed by
+   voice_registry.claim_speaker (explicit intro or one word; stopwords ignored) -> enrolled human id from registry humans,
+   else guest:<slug>; nothing is enrolled. tests: 48 passed (enrollment flow + listener + registry + spyke poster).
+   REMAINING: fresh Spyke engagement+grant; live Jabra enrollment with Graham present.

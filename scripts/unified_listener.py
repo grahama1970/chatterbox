@@ -139,7 +139,7 @@ def collapse_overlapping(rows: list[dict]) -> list[dict]:
 
 def serve(source: str = "", seconds: int = 8, max_windows: int | None = None, budget: int = 4000,
           speak_replies: bool = True, partner: str | None = None, state_path: str | None = None,
-          session_id: str | None = None, human: str = "") -> dict:
+          session_id: str | None = None, human: str = "", ask_unknown: bool = False) -> dict:
     """Item 451: the unified listener as a background daemon. Window after window: record from the mic, diarize +
     transcribe, route a wake word (or the locked partner) to that agent, speak the answer in its own voice, and keep
     the conversation state across windows. Skips duplicate utterances and echoes of its own last answer. Item 458:
@@ -160,6 +160,8 @@ def serve(source: str = "", seconds: int = 8, max_windows: int | None = None, bu
     seen: set[str] = set()
     stats = {"windows": 0, "heard": 0, "answered": 0, "skipped_duplicate": 0, "skipped_echo": 0}
     last_answer = ""
+    prompted_unknown = False       # item 462: ask "who am I speaking with?" once for an unrecognized voice
+    await_identify = False
     w = 0
 
     def log(rec: dict) -> None:
@@ -198,6 +200,27 @@ def serve(source: str = "", seconds: int = 8, max_windows: int | None = None, bu
             stats["heard"] += 1
             log({"heard": r})
             speaker_lbl = r.get("speaker") or (human or "unknown")
+            if r.get("speaker") is None and not human and await_identify:
+                claimed = vr.claim_speaker(words, reg)
+                await_identify = False
+                if claimed:
+                    speaker_lbl = claimed
+                    stats["identified"] = stats.get("identified", 0) + 1
+                    log({"identified": {"speaker": claimed, "from": words}})
+            elif (ask_unknown and r.get("speaker") is None and not human and not prompted_unknown
+                  and not r.get("addressed_to")):
+                prompted_unknown = True
+                await_identify = True
+                who = partner or "alex"
+                q = "Who am I speaking with?"
+                stats["asked_who"] = stats.get("asked_who", 0) + 1
+                log({"ask": {"from": who, "text": q}})
+                history.append((who, q))
+                if speak_replies:
+                    p = ax.render_line(q, ax.ANS_WAV, voice=ax.voice_for(who))
+                    ax.play_line(p, ax.ANKER_OUT)
+                    last_answer = q
+                continue
             history.append((speaker_lbl, words))
             if am is not None:
                 am.append_turn(session_id, speaker_lbl, words, turn_id=f"{run_tag}-w{w}-h{len(history)}")
@@ -245,12 +268,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--turns", type=int, default=1)
     ap.add_argument("--registry", default=None)
     ap.add_argument("--human", default="", help="item 458: name for an unregistered human voice in the room (e.g. graham); default keeps 'unknown'")
+    ap.add_argument("--ask-unknown", action="store_true", help="item 462: daemon asks an unrecognized voice 'Who am I speaking with?' once")
     a = ap.parse_args(argv)
     import voice_registry as vr
     if a.daemon:
         stats = serve(source=a.source, seconds=a.seconds,
                       max_windows=(a.max_windows or None), state_path=a.state, session_id=a.session_id,
-                      human=a.human)
+                      human=a.human, ask_unknown=a.ask_unknown)
         print(json.dumps({"stats": stats}), flush=True)
         return 0
     if a.live:

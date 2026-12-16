@@ -95,3 +95,38 @@ def test_save_human_and_all_voices(tmp_path):
     reg = vr.load_or_enroll(rp)
     assert "graham" in reg["humans"] and "alex" in reg["agents"]
     assert set(vr.all_voices(reg)) == {"alex", "graham"}
+
+
+def test_claim_speaker_parses_explicit_names_and_refuses_chatter():
+    reg = {"humans": {"graham": {"embedding": [1.0, 0.0]}}}
+    assert vr.claim_speaker("I'm Graham", reg) == "graham"
+    assert vr.claim_speaker("my name is Jane", reg) == "guest:jane"
+    assert vr.claim_speaker("Jane", reg) == "guest:jane"
+    assert vr.claim_speaker("yes", reg) is None
+    assert vr.claim_speaker("what do you think about that?", reg) is None
+
+
+def test_daemon_asks_unknown_voice_once_then_labels_it(monkeypatch):
+    import audible_exchange as ax
+    import audible_memory as am
+    import unified_listener as ul
+    monkeypatch.setattr(vr, "load_or_enroll", lambda *a, **k: {"agents": {"alex": {"wake": ["alex"]}},
+                                                              "humans": {"graham": {"embedding": [1.0]}}})
+    monkeypatch.setattr(ul, "record", lambda src, sec, out: out)
+    windows = iter([
+        [{"start_s": 0.0, "end_s": 1.0, "speaker": None, "score": 0.5, "words": "what is the time", "addressed_to": None}],
+        [{"start_s": 0.0, "end_s": 1.0, "speaker": None, "score": 0.5, "words": "I'm Graham", "addressed_to": None}],
+    ])
+    monkeypatch.setattr(ul, "listen_file", lambda wav, reg: next(windows))
+    monkeypatch.setattr(ax, "ask_agent", lambda *a, **k: ("should not answer", None))
+    monkeypatch.setattr(ax, "build_context", lambda *a, **k: "ctx")
+    rendered = []
+    monkeypatch.setattr(ax, "render_line", lambda text, out, **k: (rendered.append(text) or out))
+    monkeypatch.setattr(ax, "play_line", lambda path, sink: None)
+    turns = []
+    monkeypatch.setattr(am, "read_turns", lambda sid, *a, **k: {"turns": []})
+    monkeypatch.setattr(am, "append_turn", lambda sid, speaker, text, **k: (turns.append((speaker, text)) or {"ok": True}))
+    stats = ul.serve(seconds=1, max_windows=2, session_id="s", ask_unknown=True)
+    assert stats["asked_who"] == 1 and stats["identified"] == 1
+    assert rendered == ["Who am I speaking with?"]
+    assert turns == [("graham", "I'm Graham")]

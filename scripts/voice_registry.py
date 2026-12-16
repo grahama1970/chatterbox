@@ -180,6 +180,28 @@ def wake_routes(transcript: str, registry: dict | None = None) -> str | None:
     return wake_match(transcript, list(reg["agents"].keys()))
 
 
+def claim_speaker(transcript: str, reg: dict) -> str | None:
+    """Item 462: the name an unidentified voice gave for itself ('I'm Graham', 'my name is Jane', 'Graham').
+    Returns an enrolled human id (registry["humans"]) when the name matches one, else a guest:<slug> id, else None."""
+    import re
+    t = (transcript or "").strip().lower()
+    if not t:
+        return None
+    not_names = {"yes", "yeah", "no", "nope", "what", "who", "why", "ok", "okay", "hello", "hi", "hey",
+                 "thanks", "thank", "please", "sorry", "stop", "skip", "me", "you", "that", "this"}
+    m = re.search(r"(?:my name is|i am|i'm|i\u2019m|it's|it\u2019s|this is|call me)\s+([a-z][a-z'-]{1,30})", t)
+    name = m.group(1) if m else (t.split()[0] if len(t.split()) == 1 else None)
+    if not name:
+        return None
+    name = name.strip("'-.")
+    if not name or name in not_names:
+        return None
+    humans = reg.get("humans") or {}
+    if name in humans:
+        return name
+    return f"guest:{name}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Voice registry: enroll agents, identify a speaker.")
     sub = ap.add_subparsers(dest="cmd", required=True)
