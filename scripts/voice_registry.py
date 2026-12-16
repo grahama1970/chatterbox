@@ -85,12 +85,33 @@ def load_or_enroll(registry_path: pathlib.Path = REGISTRY) -> dict:
     return enroll_all(registry_path)
 
 
+def all_voices(reg: dict) -> dict[str, list[float]]:
+    """Every enrolled voice: registered agents plus item-462 enrolled humans (registry["humans"])."""
+    out = {n: a["embedding"] for n, a in reg.get("agents", {}).items()}
+    out.update({n: h["embedding"] for n, h in reg.get("humans", {}).items() if h.get("embedding")})
+    return out
+
+
+def save_human(speaker_id: str, embedding: list[float], registry_path: pathlib.Path = REGISTRY) -> dict:
+    """Add or replace an enrolled human voiceprint (item 462). Atomic write; agents are left untouched."""
+    import datetime
+    reg = load_or_enroll(registry_path)
+    reg.setdefault("humans", {})[speaker_id] = {
+        "embedding": [float(x) for x in embedding],
+        "enrolled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    tmp = registry_path.with_suffix(registry_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(reg))
+    tmp.replace(registry_path)
+    return reg
+
+
 def identify(wav_path: str | pathlib.Path, registry: dict | None = None,
              min_score: float = MIN_SCORE, min_margin: float = MIN_MARGIN) -> dict:
     """Name the speaker of a wav, or say unknown. Returns {"speaker", "score", "margin", "scores", "reason"}."""
     reg = registry if registry is not None else load_or_enroll()
     emb = _embed(wav_path)
-    scores = {n: _cos(emb, a["embedding"]) for n, a in reg["agents"].items()}
+    scores = {n: _cos(emb, e) for n, e in all_voices(reg).items()}
     return decide(scores, min_score=min_score, min_margin=min_margin)
 
 
@@ -174,7 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(identify(a.wav, load_or_enroll(rp)))); return 0
     if a.cmd == "diarize":
         print(json.dumps(diarize_file(a.wav, load_or_enroll(rp)))); return 0
-    reg = load_or_enroll(rp); print(json.dumps({"agents": {n: a["wake"] for n, a in reg["agents"].items()}})); return 0
+    reg = load_or_enroll(rp)
+    print(json.dumps({"agents": {n: a["wake"] for n, a in reg["agents"].items()},
+                      "humans": sorted(reg.get("humans", {}).keys())}))
+    return 0
 
 
 if __name__ == "__main__":

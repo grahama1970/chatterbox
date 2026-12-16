@@ -870,3 +870,21 @@ PARKED (Graham 2026-12-15) — not a checkbox item, do not work on:
    with test_voice_registry. Live: resolve_speaker 0.9 -> "known". RETAIN_RAW_AUDIO=False and PROMPTS=WebGPT-Pro set are
    placeholders pending Graham. Remaining: listener wiring (spoken prompt + text to spyke display, capture, confirm),
    live Jabra enrollment.
+   BUILT 2026-12-16 (listener-side flow): voice_enrollment.run_enrollment (injected deliver/capture/transcribe/confirm/
+   embed/store; gate first; declines store nothing; voice_check is the holdout, never stored; ragged embeddings refused;
+   nothing stored unless the voiceprint is accepted) + CLI `python scripts/voice_enrollment.py --host alex [--dry-run]`
+   (speaks prompt via render_line/play_line, simultaneous text JSONL at /tmp/chatterbox-enroll-display.jsonl + stdout,
+   read-back confirm, saves human print). voice_registry: all_voices (agents+humans), save_human (atomic), identify
+   scores humans too. tests/test_voice_enrollment_flow.py + test_voice_enrollment.py + test_voice_registry.py: 20 passed;
+   --dry-run prints 6 prompts. NOT YET: directing the text JSONL into Spyke's display (Spyke session), unknown-voice
+   "who are you" prompt inside serve(), live Jabra enrollment with Graham present.
+   SPYKE DISPLAY INGRESS (spyke session, 2026-12-16): the display polls GET /api/engagements/{eid}/chat/messages?limit=200
+   &thread_id=main every 4s. Post a prompt row with POST http://127.0.0.1:8770/api/engagements/{eid}/chat/messages,
+   headers Authorization: Bearer <chat grant> / X-Spyke-Request: 1 / Origin / Content-Type: application/json; body
+   {"exchange_id":uuid7,"txn_id":uuid7,"thread_id":"main","text":<prompt>,"atoms":[{"kind":"audio","title":"alex prompt",
+   "payload":{"media_ref":"/api/media/<wav>"},"provenance":{"tone":<AudioTone>,"audio_sha256":..,"audio_provenance":
+   "synthesized_persona_voice","duration_seconds":..,"voice":"alex"}}]} (wav must sit in SPYKE_MEDIA_DIR; server re-hashes).
+   Author comes from the grant (alex prompt posts as alex). Heard transcript: only a human page session can post
+   author="human"; otherwise post as the agent with explicit "Heard: ..." wording, never misattributed. All grants on the
+   old engagement expired; enrollment needs its own engagement open in the browser + a fresh grant (operator human-session
+   POST /api/engagements/{eid}/chat/grants). Do NOT feed Spyke from /tmp JSONL (unauthenticated ingress).

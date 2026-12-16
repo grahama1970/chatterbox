@@ -59,8 +59,14 @@ def build_voiceprint(clips: list[list[float]], holdout: list[float], agents: dic
     """Average clip embeddings; accept only when the holdout clearly matches and no agent voice collides."""
     if len(clips) < MIN_CLIPS:
         return {"ok": False, "reason": f"need >= {MIN_CLIPS} clips, got {len(clips)}"}
-    arr = np.asarray(clips, dtype=float)
-    if not np.all(np.isfinite(arr)) or not np.all(np.isfinite(np.asarray(holdout, dtype=float))):
+    try:
+        arr = np.asarray(clips, dtype=float)
+        ho = np.asarray(holdout, dtype=float)
+        if arr.ndim != 2 or ho.ndim != 1 or arr.shape[1] != ho.shape[0]:
+            return {"ok": False, "reason": f"ragged or mismatched embedding shapes clips={arr.shape} holdout={ho.shape}"}
+    except ValueError as exc:
+        return {"ok": False, "reason": f"ragged embedding: {exc}"}
+    if not np.all(np.isfinite(arr)) or not np.all(np.isfinite(ho)):
         return {"ok": False, "reason": "non-finite embedding"}
     mean = arr.mean(axis=0)
     norm = float(np.linalg.norm(mean))
@@ -96,6 +102,66 @@ def resolve_speaker(request: dict, client=None) -> dict:
     return r.json()
 
 
+DECLINE_WORDS = {"skip", "pass", "next", "stop", "decline", "don't save that", "don't save", "not now"}
+
+
+def is_decline(transcript: str) -> bool:
+    t = " ".join((transcript or "").lower().replace(".", " ").split())
+    return t in DECLINE_WORDS
+
+
+def run_enrollment(*, host: str, persona_id: str, speaker_id: str, session_id: str, owner_verified: bool,
+                   owner_approved: bool, deliver, capture, transcribe, confirm, embed, store,
+                   agents: dict[str, list[float]], prompts=None, retain_audio: bool = RETAIN_RAW_AUDIO) -> dict:
+    """Item 462 enrollment flow with injected side effects so it can be driven live or by fixtures.
+    deliver(text) speaks the prompt in `host`'s voice AND shows the same text; capture() -> wav path;
+    transcribe(wav) -> str; confirm(facet, text) -> confirmed text or None if the user declines;
+    embed(wav) -> vector; store(doc) -> receipt. Nothing is stored unless the voiceprint is accepted."""
+    allowed, why = may_enroll(speaker_id, owner_verified, owner_approved)
+    if not allowed:
+        return {"enrolled": False, "reason": why}
+    clips: list[list[float]] = []
+    holdout: list[float] | None = None
+    memories: list[dict] = []
+    transcript_log: list[dict] = []
+    for facet, prompt, stored in (prompts if prompts is not None else PROMPTS):
+        deliver(prompt)
+        wav = capture()
+        heard = (transcribe(wav) or "").strip()
+        transcript_log.append({"facet": facet, "heard": heard})
+        if not heard:
+            return {"enrolled": False, "reason": f"no speech heard for {facet}", "transcript": transcript_log}
+        if is_decline(heard):
+            transcript_log[-1]["declined"] = True
+            continue
+        confirmed = confirm(facet, heard)
+        if confirmed is None:
+            transcript_log[-1]["declined"] = True
+            continue
+        confirmed = str(confirmed).strip()
+        if not confirmed:
+            return {"enrolled": False, "reason": f"empty confirmed text for {facet}", "transcript": transcript_log}
+        vec = embed(wav)
+        if facet == "voice_check" or not stored:
+            holdout = vec
+            continue
+        clips.append(vec)
+        memories.append({"facet": facet, "doc": enrollment_memory(persona_id, speaker_id, facet, confirmed,
+                                                                  session_id, f"{session_id}-{facet}")})
+    if holdout is None:
+        return {"enrolled": False, "reason": "voice check not completed", "transcript": transcript_log}
+    vp = build_voiceprint(clips, holdout, agents)
+    if not vp["ok"]:
+        return {"enrolled": False, "reason": vp["reason"], "voiceprint": vp, "transcript": transcript_log,
+                "stored": 0}
+    keys = []
+    for m in memories:
+        rec = store(m["doc"])
+        keys.append({"facet": m["facet"], "key": (rec or {}).get("_key"), "stored": bool((rec or {}).get("stored"))})
+    return {"enrolled": True, "reason": "ok", "speaker_id": speaker_id, "voiceprint": vp, "host": host,
+            "retain_audio": bool(retain_audio), "stored": len(keys), "keys": keys, "transcript": transcript_log}
+
+
 def enrollment_memory(persona_id: str, speaker_id: str, facet: str, confirmed_text: str, session_id: str,
                       turn_id: str, synthetic: bool = False) -> dict:
     """persona_memory /store document for one user-confirmed answer; the confirmed text is stored verbatim."""
@@ -109,3 +175,105 @@ def enrollment_memory(persona_id: str, speaker_id: str, facet: str, confirmed_te
             "session_id": session_id, "turn_id": turn_id, "text": confirmed_text, "retrieval_text": confirmed_text,
             "claim": confirmed_text, "summary": f"enrollment {facet}", "scope": "default", "tags": tags,
             "provenance": {"kind": "voice_enrollment", "source": "chatterbox item 462"}}
+
+
+# --- live wiring (item 462) -------------------------------------------------------------------------------------
+DISPLAY_LOG = "/tmp/chatterbox-enroll-display.jsonl"
+
+
+def _show(rec: dict, display_log: str = DISPLAY_LOG) -> None:
+    """The simultaneous-text side: one JSONL row per displayed line for the display surface (Spyke's chat)."""
+    import json
+    line = json.dumps(rec)
+    print(line, flush=True)
+    with open(display_log, "a") as f:
+        f.write(line + "\n")
+
+
+def _say_and_show(host: str, text: str, display_log: str = DISPLAY_LOG) -> None:
+    """Speak `text` in the host agent's voice and show the same text at the same time (shown before playback)."""
+    import pathlib
+    import audible_exchange as ax
+    _show({"display": {"agent": host, "text": text}}, display_log)
+    wav = pathlib.Path(f"/tmp/enroll-prompt-{host}.wav")
+    p = ax.render_line(text, wav, voice=ax.voice_for(host))
+    ax.play_line(p, ax.JABRA_OUT)
+
+
+def _heard(text: str, facet: str, display_log: str = DISPLAY_LOG) -> None:
+    _show({"heard": {"facet": facet, "text": text}}, display_log)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import json
+    import pathlib
+    import subprocess
+    ap = argparse.ArgumentParser(description="Item 462: spoken voice enrollment (agent voice + simultaneous text).")
+    ap.add_argument("--host", default="alex", help="agent whose voice asks the questions")
+    ap.add_argument("--persona-id", default="embry", help="listening persona that owns the stored memories")
+    ap.add_argument("--speaker-id", default="graham", help="graham or guest:<slug>")
+    ap.add_argument("--owner-verified", action="store_true", help="the owner's voice was matched in this session")
+    ap.add_argument("--owner-approved", action="store_true", help="the owner approved this guest on the display")
+    ap.add_argument("--session-id", default="voice-enrollment")
+    ap.add_argument("--registry", default=None)
+    ap.add_argument("--seconds", type=int, default=12, help="capture window per answer")
+    ap.add_argument("--source", default="")
+    ap.add_argument("--display-log", default=DISPLAY_LOG)
+    ap.add_argument("--dry-run", action="store_true", help="print the questions and stop")
+    a = ap.parse_args(argv)
+    allowed, why = may_enroll(a.speaker_id, a.owner_verified, a.owner_approved)
+    if not allowed:
+        print(json.dumps({"enrolled": False, "reason": why}), flush=True)
+        return 2
+    if a.dry_run:
+        for facet, prompt, stored in PROMPTS:
+            _show({"display": {"agent": a.host, "text": prompt, "facet": facet, "stored": stored}}, a.display_log)
+        return 0
+    import httpx
+    import audible_exchange as ax
+    import play_watcher as pw
+    import voice_registry as vr
+    import unified_listener as ul
+    source = a.source or ax.JABRA_IN
+    reg_path = pathlib.Path(a.registry) if a.registry else vr.REGISTRY
+    reg = vr.load_or_enroll(reg_path)
+    agents = {n: x["embedding"] for n, x in reg["agents"].items()}
+    client = httpx.Client(base_url=MEMORY_URL, timeout=httpx.Timeout(15, connect=2))
+
+    def capture(facet: str) -> pathlib.Path:
+        return ul.record(source, a.seconds, pathlib.Path(f"/tmp/enroll-{facet}.wav"))
+
+    def transcribe(wav: pathlib.Path) -> str:
+        import wave
+        with wave.open(str(wav)) as w:
+            dur = w.getnframes() / float(w.getframerate())
+        wc = pw.word_check(str(wav), 0.0, dur)
+        if wc.get("verdict") not in ("SPEECH", "NO_SPEECH"):
+            raise SystemExit(f"FAIL: ASR {wc.get('verdict')}: {wc.get('error') or wc}")
+        return (wc.get("words") or "").strip()
+
+    def confirm(facet: str, text: str) -> str | None:
+        _heard(text, facet, a.display_log)
+        _say_and_show(a.host, f"I heard: {text}. Is that right?", a.display_log)
+        yes = transcribe(capture(f"confirm-{facet}"))
+        _heard(yes, f"confirm-{facet}", a.display_log)
+        return text if yes.strip().lower().startswith(("yes", "yeah", "right", "correct", "save", "ok")) else None
+
+    def store(doc: dict) -> dict:
+        r = client.post("/store", json={"collection": "persona_memory", "document": doc})
+        r.raise_for_status()
+        return r.json()
+
+    result = run_enrollment(host=a.host, persona_id=a.persona_id, speaker_id=a.speaker_id, session_id=a.session_id,
+                            owner_verified=a.owner_verified, owner_approved=a.owner_approved,
+                            deliver=lambda p: _say_and_show(a.host, p, a.display_log), capture=capture,
+                            transcribe=transcribe, confirm=confirm, embed=vr._embed, store=store, agents=agents)
+    if result["enrolled"]:
+        vr.save_human(a.speaker_id, result["voiceprint"]["embedding"], reg_path)
+    print(json.dumps(result), flush=True)
+    return 0 if result["enrolled"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
