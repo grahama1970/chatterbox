@@ -158,7 +158,7 @@ def diarize_file(wav_path: str | pathlib.Path, registry: dict | None = None, win
         if len(w16) == 0:
             continue
         emb = enc.embed_utterance(w16).tolist()
-        scores = {n: _cos(emb, x["embedding"]) for n, x in reg["agents"].items()}
+        scores = {n: _cos(emb, e) for n, e in all_voices(reg).items()}
         d = decide(scores)
         # timestamps are exact sample-derived seconds, NOT rounded: rounding a short clip's end to 2 decimals can
         # publish an end past EOF (44365 samples at 44.1 kHz = 1.006 s -> 1.01 s; review finding 2026-12-14).

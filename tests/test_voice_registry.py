@@ -104,3 +104,10 @@ def test_january_wake_alias_routes_to_sparta_but_jan_does_not():
     assert vr.wake_match("hey sparta, does AC-6(2) apply?", names) == "sparta"
     assert vr.wake_match("hey jan, does AC-6(2) apply?", names) is None
     assert vr.wake_match("in January we reviewed AC-6(2)", names) is None
+
+
+def test_diarize_scores_enrolled_humans_not_only_agents():
+    import inspect, voice_registry as vr
+    assert "all_voices(reg)" in inspect.getsource(vr.diarize_file)
+    reg = {"agents": {"alex": {"embedding": [1.0, 0.0]}}, "humans": {"graham": {"embedding": [0.0, 1.0]}}}
+    assert set(vr.all_voices(reg)) == {"alex", "graham"}
