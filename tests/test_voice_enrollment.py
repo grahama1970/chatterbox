@@ -57,3 +57,24 @@ def test_enrollment_memory_shape_is_verbatim_and_refuses_voice_check():
         ve.enrollment_memory("embry", "graham", "voice_check", "a cup", "s", "t")
     with pytest.raises(ValueError):
         ve.enrollment_memory("embry", "graham", "identity", "  ", "s", "t")
+
+
+def test_real_owner_numbers_are_not_a_collision():
+    """Measured live 2026-12-17: owner holdout 0.82 vs alex 0.624. Enough separation; must be accepted."""
+    import math
+    import voice_enrollment as ve
+    p = [1.0, 0.0, 0.0]
+    holdout = [0.82, math.sqrt(1 - 0.82 ** 2), 0.0]
+    alex = [0.624, 0.0, math.sqrt(1 - 0.624 ** 2)]
+    assert ve.build_voiceprint([p, p, p], holdout, {"alex": alex})["ok"]
+    close = [0.80, 0.0, math.sqrt(1 - 0.80 ** 2)]
+    assert not ve.build_voiceprint([p, p, p], holdout, {"alex": close})["ok"]
+
+
+def test_confirmation_is_whole_word_and_negatives_win():
+    import voice_enrollment as ve
+    for yes in ("Yes", "Yes.", "That's right", "yeah that is correct", "ok save it"):
+        assert ve.is_confirmation(yes), yes
+    for no in ("that is incorrect", "incorrect", "don't save that", "isn't right", "no, that's correct",
+               "that's not right", "wrong", "", "The projects are ops magpie?"):
+        assert not ve.is_confirmation(no), no

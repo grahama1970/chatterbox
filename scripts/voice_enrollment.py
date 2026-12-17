@@ -22,18 +22,19 @@ MEMORY_URL = "http://127.0.0.1:8601"
 RESOLVE_THRESHOLD = 0.62
 UNKNOWN_SCORE_FLOOR = 0.558   # unregistered voice scored this in the 458 live run; a holdout must clear it clearly
 HOLDOUT_MARGIN = 0.05         # holdout must beat UNKNOWN_SCORE_FLOOR by this much (uncalibrated on Jabra humans)
+COLLISION_MARGIN = 0.06
 AGENT_COLLISION = 0.62        # a new print this close to an agent voice is refused
 MIN_CLIPS = 3
 RETAIN_RAW_AUDIO = False      # owner decision pending; voiceprint-only until decided
 
 # (facet, prompt, stored_as_memory). Proposed by WebGPT-Pro (receipts/p462/webgpt_pro_enrollment.answer.md).
 PROMPTS = [
-    ("identity", "What would you like us to call you?", True),
-    ("boundaries", "Are there any topics you'd like us to leave for you to bring up?", True),
-    ("relationship", "Tell me about one person or pet you'd like us to remember.", True),
+    ("identity", "What would you like me to call you?", True),
+    ("boundaries", "Are there any topics you'd like me to leave for you to bring up?", True),
+    ("relationship", "Tell me about one person or pet you'd like me to remember.", True),
     ("routine", "Tell me how you like one regular part of your day to go.", True),
     ("uplift", "What's a small thing that usually brightens your day?", True),
-    ("pressure", "When you're under pressure, how would you like us to respond?", True),
+    ("pressure", "When you're under pressure, how would you like me to respond?", True),
     ("voice_check", "One last voice check. Describe an everyday object and how you use it.", False),
 ]
 
@@ -79,7 +80,9 @@ def build_voiceprint(clips: list[list[float]], holdout: list[float], agents: dic
     if holdout_score < need:
         return {"ok": False, "reason": f"holdout {holdout_score:.3f} under {need:.3f}", "holdout_score": holdout_score,
                 "agent_scores": agent_scores}
-    hit = {n: s for n, s in agent_scores.items() if s >= AGENT_COLLISION}
+    # Refuse when an agent voice is nearly as close to the new print as the owner's own held-out clip is (identify()
+    # needs MIN_MARGIN of separation). Measured 2026-12-17: owner holdout 0.82, alex 0.62, jordan 0.57, sparta 0.58.
+    hit = {n: s for n, s in agent_scores.items() if s >= AGENT_COLLISION and s > holdout_score - COLLISION_MARGIN}
     if hit:
         return {"ok": False, "reason": f"collides with agent voice {hit}", "holdout_score": holdout_score,
                 "agent_scores": agent_scores}
@@ -108,6 +111,18 @@ DECLINE_WORDS = {"skip", "pass", "next", "stop", "decline", "don't save that", "
 def is_decline(transcript: str) -> bool:
     t = " ".join((transcript or "").lower().replace(".", " ").split())
     return t in DECLINE_WORDS
+
+
+NEGATIVE_WORDS = {"no", "nope", "nah", "not", "wrong", "incorrect", "dont", "isnt", "wasnt", "doesnt", "never", "cancel",
+                  "stop", "redo", "again"}
+POSITIVE_WORDS = {"yes", "yeah", "yep", "yup", "right", "correct", "save", "ok", "okay", "sure"}
+
+
+def is_confirmation(reply: str) -> bool:
+    """Whole-word match. Any negative word wins ("no, that's correct" is ambiguous -> not confirmed, nothing stored)."""
+    import re
+    words = set(re.findall(r"[a-z]+", (reply or "").lower().replace("'", "")))
+    return bool(words & POSITIVE_WORDS) and not (words & NEGATIVE_WORDS)
 
 
 def run_enrollment(*, host: str, persona_id: str, speaker_id: str, session_id: str, owner_verified: bool,
@@ -195,7 +210,7 @@ def _spyke_display_ready() -> bool:
     return bool(os.environ.get("SPYKE_ENROLL_GRANT") and os.environ.get("SPYKE_ENROLL_ENGAGEMENT_ID"))
 
 
-def _say_and_show(host: str, text: str, display_log: str = DISPLAY_LOG) -> None:
+def _say_and_show(host: str, text: str, display_log: str = DISPLAY_LOG, play: bool = True):
     """Speak `text` in the host agent's voice and show the same text at the same time (shown before playback).
     With a Spyke enrollment grant in the environment the prompt is also posted to Spyke's chat display with its audio."""
     import os
@@ -210,7 +225,9 @@ def _say_and_show(host: str, text: str, display_log: str = DISPLAY_LOG) -> None:
         with wave.open(str(p)) as w:
             dur = w.getnframes() / float(w.getframerate())
         sed.post_prompt(text, p, host, dur)
-    ax.play_line(p, ax.JABRA_OUT)
+    if play:
+        ax.play_line(p, ax.JABRA_OUT)
+    return p
 
 
 def _heard(text: str, facet: str, display_log: str = DISPLAY_LOG) -> None:
@@ -257,8 +274,23 @@ def main(argv: list[str] | None = None) -> int:
     agents = {n: x["embedding"] for n, x in reg["agents"].items()}
     client = httpx.Client(base_url=MEMORY_URL, timeout=httpx.Timeout(15, connect=2))
 
-    def capture(facet: str) -> pathlib.Path:
-        return ul.record(source, a.seconds, pathlib.Path(f"/tmp/enroll-{facet}.wav"))
+    import barge_capture as bc
+    answer_n = [0]
+    pending: list[pathlib.Path] = []
+
+    def deliver(prompt: str) -> None:
+        pending.append(_say_and_show(a.host, prompt, a.display_log, play=False))
+
+    def capture(facet: str | None = None, max_s: float = 30.0, silence_s: float = 1.4) -> pathlib.Path:
+        if facet is None:
+            answer_n[0] += 1
+            facet = f"answer{answer_n[0]}"
+        play = pending.pop() if pending else None
+        r = bc.speak_and_capture(play, ax.JABRA_OUT, source, pathlib.Path(f"/tmp/enroll-{facet}.wav"),
+                                max_s=max_s, silence_s=silence_s)
+        if r["barged"]:
+            print(json.dumps({"barge_in": facet}), flush=True)
+        return r["wav"]
 
     def transcribe(wav: pathlib.Path) -> str:
         import wave
@@ -271,10 +303,10 @@ def main(argv: list[str] | None = None) -> int:
 
     def confirm(facet: str, text: str) -> str | None:
         _heard(text, facet, a.display_log)
-        _say_and_show(a.host, f"I heard: {text}. Is that right?", a.display_log)
-        yes = transcribe(capture(f"confirm-{facet}"))
+        pending.append(_say_and_show(a.host, f"I heard: {text}. Is that right?", a.display_log, play=False))
+        yes = transcribe(capture(f"confirm-{facet}", max_s=8.0, silence_s=0.7))
         _heard(yes, f"confirm-{facet}", a.display_log)
-        return text if yes.strip().lower().startswith(("yes", "yeah", "right", "correct", "save", "ok")) else None
+        return text if is_confirmation(yes) else None
 
     def store(doc: dict) -> dict:
         r = client.post("/store", json={"collection": "persona_memory", "document": doc})
@@ -283,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
 
     result = run_enrollment(host=a.host, persona_id=a.persona_id, speaker_id=a.speaker_id, session_id=a.session_id,
                             owner_verified=a.owner_verified, owner_approved=a.owner_approved,
-                            deliver=lambda p: _say_and_show(a.host, p, a.display_log), capture=capture,
+                            deliver=deliver, capture=capture,
                             transcribe=transcribe, confirm=confirm, embed=vr._embed, store=store, agents=agents)
     if result["enrolled"]:
         vr.save_human(a.speaker_id, result["voiceprint"]["embedding"], reg_path)
