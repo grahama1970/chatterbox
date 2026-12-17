@@ -901,3 +901,81 @@ PARKED (Graham 2026-12-15) — not a checkbox item, do not work on:
    voice_registry.claim_speaker (explicit intro or one word; stopwords ignored) -> enrolled human id from registry humans,
    else guest:<slug>; nothing is enrolled. tests: 48 passed (enrollment flow + listener + registry + spyke poster).
    REMAINING: fresh Spyke engagement+grant; live Jabra enrollment with Graham present.
+   LANDED 2026-12-16: a5d95aa8450a3753279e293b8b9e590e2d715a8a on origin/main (unknown-voice ask + claim_speaker;
+   deepseek PASS). LIVE CHECK: `voice_enrollment.py --speaker-id guest:jane` -> {"enrolled": false, "reason": "guest
+   enrollment needs the owner's authorization"}; spyke :8770 and :8792 /api/health 200. ITEM 462 STAYS OPEN: live Jabra
+   enrollment with Graham present + fresh Spyke engagement and grant (owner browser session) not yet run.
+   LIVE 2026-12-17: enrollment prompt rendered for real via chatterbox-speak stream --voice alex
+   ("What would you like us to call you?" -> /tmp/enroll-prompt1.wav, 99.4K, --no-play, turn-id enrol-462-prompt1).
+   Spyke :8770 requires an owner browser login (GET /api/engagements -> 401 AUTH_REQUIRED "Invalid or expired
+   session"); SPYKE_ENROLL_GRANT / SPYKE_ENROLL_ENGAGEMENT_ID unset. BLOCKED on owner: sign in to Spyke, open the
+   enrollment engagement, create a chat grant; be at the Jabra mic. Then run:
+   SPYKE_ENROLL_GRANT=<grant> SPYKE_ENROLL_ENGAGEMENT_ID=<eid> .venv/bin/python scripts/voice_enrollment.py --host alex
+
+INTEGRATION NOTE 2026-12-17 (ops-workstation PandaDive KDE, no reply owed): consumer pandadive-kde reads :8019 listener
+journal events; speaks via chatterbox-speak stream (embry --voice embry; horus --ref-audio
+/work/persona_dream_voice_refs/horus_v2_agent_ref_6s.wav); stops/cancels on barge-in. Their self-tests: pd-selftest-embry-1
+71084-byte WAV, pd-selftest-horus-1 67244-byte WAV. :8020 /health still ready=false, background_error pcm_ingress_failed
+(ConnectionResetError) at 2026-12-17T15:17Z - ping them when ingress recovers. Horus voice id is ref-audio only today.
+
+   LIVE ENROLLMENT DONE 2026-12-17 (run 3, Jabra, prompts in terminal log, no Spyke grant): enrolled=true, holdout 0.88
+   (alex 0.58, jordan 0.55, sparta 0.56), voiceprint saved as registry human `graham`, 5 memories stored and read back via
+   /recall persona_memory (keys 37558855205 identity, ...207 relationship, ...209 routine, ...211 uplift, ...213 pressure;
+   tags speaker:graham user:graham memory:<facet>). "boundaries" answer not stored (read-back misheard, not confirmed).
+   Landed 789cd88b (barge_capture.py, whole-word confirm, separation-based collision rule, "me" prompts); deepseek PASS
+   receipt /tmp/review-462f-receipt.json. Run logs kept local (contain personal answers): receipts/p462/live_enrollment_run3.log.
+   STILL OPEN on 462: (1) end-of-speech is a fixed 1.4s webrtcvad timer, not RealtimeSTT; :8020 restarted (ready=true,
+   socket bound) but the feeder host_audio_bridge cannot connect (socket root:root 0660) -> ops-workstation informed;
+   (2) synthetic probe record 37527484842 (enrollment_probe, memory:identity) still ranks beside the real identity memory;
+   no delete endpoint found -> memory session; (3) audible tests paused while the owner is on a call.
+
+   462 REMAINING WORK, DECIDED 2026-12-17 (owner: "Alex must use RealtimeSTT for when Graham started and finished"):
+   Enrollment answers take start/end from RealtimeSTT (:8020), not from barge_capture's 1.4s webrtcvad timer.
+   Facts read from RealtimeSTT_server/embry_runtime.py: start = on_recording_start -> listener.audio_turn_started;
+   partials = listener.partial_transcript; end = recorder.text() returning -> accept_final_transcript; all published to
+   the :8019 journal (/v1/listener/events, consumer API). Gaps: (a) runtime is wake-word-gated and nothing calls
+   recorder.wakeup() -> needs a local arm endpoint (POST /turn/arm {turn_id} -> wakeup()) in RealtimeSTT repo + image
+   rebuild; (b) PCM feeder host_audio_bridge cannot connect (socket root:root 0660; EMBRY_PCM_SOCKET_MODE) and has no
+   supervisor; serve_one has no reconnect (ops-workstation informed); (c) enrollment client: after Alex's prompt ends or
+   on barge-in, arm a turn, read :8019 events for that turn (consumer chatterbox-enroll) until the final transcript,
+   use that transcript + RealtimeSTT's own end-of-speech; keep barge_capture only as the audio-save path for the voiceprint.
+   Blocked on: owner on a call (no mic/audio), root step for socket mode. Probe record 37527484842 -> memory session.
+
+   462 END-OF-TURN + BARGE-IN DESIGN, 2026-12-17 (owner: RealtimeSTT is crucial for finished/barge-in; must be modern 2026):
+   Evidence (brave-search; benchmarks.speko.ai turn-taking board, LiveKit/Pipecat/AssemblyAI posts): a VAD+silence-timer
+   baseline scores 46.9% end-of-turn accuracy and 100% false-cutoff on 200 real clips; Pipecat Smart Turn v3.2 (ONNX, CPU,
+   ~32ms) scores 94.0% / 1.0% false-cutoff and Speko runs it at threshold 0.85 not 0.5. Barge-in recipe: detect real
+   interrupt fast (350-430ms), debounce transients 200-400ms (cough/backchannel), kill agent audio at the source without
+   replaying the buffered tail, then wait for the user's real turn end. Echo: rely on Jabra AEC, verify, do not assume.
+   Isolated probe (silent, /tmp/smartturn-mvp, pipecat-ai/smart-turn-v3 smart-turn-v3.2-cpu.onnx on Graham's real answer
+   clips /tmp/enroll-answer1-7.wav): P(turn complete) at the true end of speech = 0.97, 0.98, 0.98, 0.94, 0.98, 0.07, 0.90.
+   6/7 correct at >=0.90 (threshold 0.85); answer6 ("...speak calmly or you can tell me a joke") scored 0.07 = false HOLD
+   (costs latency, falls back to max-silence cap, does not truncate). Inference 160-240ms in this uncompiled venv.
+   NOT a pause test: no mid-sentence-pause clips exist yet; need real ones before claiming false-cutoff behaviour.
+   Plan: :8020 recorder = ingest + native start/partials (barge-in signal); end-of-turn = Smart Turn v3.2 on the recorder's
+   short-silence hook with a max-silence fallback; POST /turn/arm for wake-free turns with a distinct
+   `wake_authority: caller_arm` (never forged as openwakeword; check :8019 journal accepts the new event type first).
+
+   462 RealtimeSTT CODE WRITTEN 2026-12-17 (~/workspace/experiments/RealtimeSTT, uncommitted; silent, no mic/audio):
+   - RealtimeSTT/core/recording.py: `_end_of_turn_confirmed` hook at the post-speech-silence stop. Optional
+     `recorder.end_of_turn_predictor` (None = old behaviour); holds while score < threshold, max-silence cap, fails open.
+   - RealtimeSTT_server/embry_turn.py: SmartTurnPredictor (onnxruntime + faster_whisper FeatureExtractor, no transformers).
+     Parity: features vs HF extractor max abs diff 3.6e-06; in the running container image: answer2 score 0.983 (probe 0.98), 124 ms.
+   - embry_runtime.py: env EMBRY_SMART_TURN_MODEL / _THRESHOLD(0.85) / _MAX_SILENCE(3.0) / _MIN_SILENCE(0.4); `arm_turn()` +
+     `POST /turn/arm {turn_id?, listen_seconds?}` -> publishes `listener.caller_armed` (wake_authority=caller_arm), never
+     `listener.wake_detected`; final_transcript/audio_turn_started carry the turn's authority. Health state: smart_turn_loaded/_error.
+   - Tests: tests/test_embry_runtime.py 14 passed (adds caller-arm and predictor hold/release/cap/fail-open cases).
+   - :8019 journal check: event_journal.validate_event checks schema/fields/payload, not type values -> caller_armed is accepted.
+     Consumers keyed on `listener.wake_detected` (listener_turn.py:515, audio_e2e/event_waiter.py, unix_listener.py) will not see
+     a caller-armed turn as awake: voice-control lane must treat caller_armed as a turn start.
+   NOT DONE: container rebuild. Needs compose change in agent-skills/skills/embry-voice-control/deploy/compose.yaml (ops-workstation
+   lane): mount RealtimeSTT/models/turn -> /models/turn:ro and env EMBRY_SMART_TURN_MODEL=/models/turn/smart-turn-v3.2-cpu.onnx.
+   Model file copied to RealtimeSTT/models/turn/ (not git-ignored; do not commit the 8 MB binary). Live behaviour untested: no
+   mid-sentence-pause clips, no audio while the owner is on a call.
+
+   462 STATUS 2026-12-17 (evidence): landed chatterbox 789cd88b (enrollment, barge capture), 807ccf3 (diarize_file scores humans);
+   RealtimeSTT 5a07eb0 on origin/master (POST /turn/arm caller_arm, Smart Turn hook, PCM reconnect; deepseek PASS receipts
+   /tmp/review-rstt-turn3-receipt.json, /tmp/review-462g-receipt.json). Probe 37527484842 removed by memory session.
+   STILL OPEN (462 not checked off): (1) speaker producer: journal speaker.verification.completed + Memory /speaker/resolve per turn,
+   needs owner answers: whole-turn vs trailing window, score/margin for graham vs unknown, guest handling; (2) enrollment still on
+   the 1.4s webrtcvad timer, swap to :8020 events; (3) mid-sentence pause test on Smart Turn; (2)(3) need audio, owner on a call.
