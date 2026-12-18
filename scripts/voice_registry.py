@@ -85,7 +85,9 @@ def enroll_all(registry_path: pathlib.Path = REGISTRY) -> dict:
             raise SystemExit(f"voice reference missing for {name}: {ref}")
         reg["agents"][name] = {"wake": spec["wake"], "embedding": _embed(ref)}
     registry_path.parent.mkdir(parents=True, exist_ok=True)
-    registry_path.write_text(json.dumps(reg))
+    tmp = registry_path.with_suffix(registry_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(reg))
+    tmp.replace(registry_path)
     return reg
 
 
