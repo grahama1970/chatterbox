@@ -68,6 +68,12 @@ def process(event: dict, maps: list[tuple[str, str]], client: httpx.Client, post
     out = sp.verify_turn(wav, event["session_id"], event["turn_id"], event["event_id"],
                          mocked=bool(event.get("mocked")), live=bool(event.get("live")))
     out["event"]["event_id"] = f"evt-spk-{event['event_id']}"  # deterministic: retry never double-labels
+    sender = payload.get("sender")  # digital feed tag from :8020; None = physical mic. Recorded, never trusted over the voiceprint.
+    if isinstance(sender, str) and sender:
+        sp_payload = out["event"]["payload"]
+        sp_payload["sender"] = sender
+        sp_payload["sender_agrees"] = out["verdict"].get("matched") == sender
+        out["event"]["receipt_hash"] = hashlib.sha256(json.dumps(sp_payload, sort_keys=True).encode()).hexdigest()
     r = client.post(f"{BASE}/v1/listener/events", json=out["event"])
     if r.status_code != 409:  # 409 = already journaled by an earlier attempt
         r.raise_for_status()

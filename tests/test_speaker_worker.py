@@ -83,3 +83,26 @@ def test_poison_event_is_acked_and_the_batch_continues(monkeypatch):
     monkeypatch.setattr(sw, "process", lambda ev, *a, **k: boom() if ev["event_id"] == "bad" else {"status": "no_audio"})
     res = sw.run_once([])
     assert acked == ["bad", "ok"] and res[0]["status"] == "skipped_error"
+
+
+def test_sender_tag_is_recorded_with_agreement_and_hash_recomputed(tmp_path, monkeypatch):
+    wav = tmp_path / "a.wav"; wav.write_bytes(b"x")
+    posted = []
+
+    class C:
+        def post(self, url, json=None):
+            posted.append(json)
+            class R: status_code = 200
+            R.raise_for_status = lambda self=None: None
+            return R
+
+    def fake_verify(*a, **k):
+        payload = {"decision": "agent", "matched": "alex"}
+        return {"verdict": {"matched": "alex"}, "resolve": {}, "event": {"event_id": "x", "payload": payload, "receipt_hash": "old"}}
+
+    monkeypatch.setattr(sw.sp, "verify_turn", fake_verify)
+    ev = _event(audio_path=str(wav), audio_sha256=hashlib.sha256(b"x").hexdigest(), sender="jordan")
+    res = sw.process(ev, [], C(), post_memory=False, roots=[tmp_path])
+    body = posted[0]
+    assert res["status"] == "labelled" and body["payload"]["sender"] == "jordan" and body["payload"]["sender_agrees"] is False
+    assert body["receipt_hash"] != "old"
