@@ -78,7 +78,7 @@ def enroll_all(registry_path: pathlib.Path = REGISTRY) -> dict:
     reg = {"agents": {}}
     if registry_path.exists():  # re-enrolling agents must not delete enrolled humans or identify-only voices
         old = json.loads(registry_path.read_text())
-        reg.update({k: old[k] for k in ("humans", "voices") if k in old})
+        reg.update({k: old[k] for k in ("humans", "voices", "channels") if k in old})
     for name, spec in AGENTS.items():
         ref = pathlib.Path(spec["voice_ref"])
         if not ref.exists():
@@ -97,12 +97,39 @@ def load_or_enroll(registry_path: pathlib.Path = REGISTRY) -> dict:
     return enroll_all(registry_path)
 
 
-def all_voices(reg: dict) -> dict[str, list[float]]:
-    """Every enrolled voice: registered agents plus item-462 enrolled humans (registry["humans"])."""
+def all_voices(reg: dict, channel: str | None = None) -> dict[str, list[float]]:
+    """Every enrolled voice: registered agents plus item-462 enrolled humans (registry["humans"]).
+    With `channel`, voices enrolled through that channel (registry["channels"][channel]) replace the clean-reference
+    voiceprint of the same name: speakers->room->mic audio is compared with speakers->room->mic enrollment."""
     out = {n: a["embedding"] for n, a in reg.get("agents", {}).items()}
     out.update({n: h["embedding"] for n, h in reg.get("humans", {}).items() if h.get("embedding")})
     out.update({n: v["embedding"] for n, v in reg.get("voices", {}).items() if v.get("embedding")})
+    if channel:
+        out.update({n: v["embedding"] for n, v in (reg.get("channels", {}).get(channel) or {}).items()
+                    if v.get("embedding")})
     return out
+
+
+def enroll_channel(channel: str, wavs_by_voice: dict[str, list], registry_path: pathlib.Path = REGISTRY) -> dict:
+    """Store one centroid voiceprint per voice, built from captures recorded through `channel` (e.g. "mic")."""
+    import datetime
+    reg = load_or_enroll(registry_path)
+    for name, wavs in wavs_by_voice.items():
+        if not wavs:
+            raise SystemExit(f"no captures for {name} on channel {channel}")
+        embs = np.asarray([_embed(w) for w in wavs], dtype=float)
+        c = np.mean(embs, axis=0)
+        norm = float(np.linalg.norm(c))
+        if not np.all(np.isfinite(c)) or norm == 0.0:
+            raise SystemExit(f"refusing channel voiceprint for {name}: zero or non-finite embedding")
+        c = c / norm
+        reg.setdefault("channels", {}).setdefault(channel, {})[name] = {
+            "embedding": c.tolist(), "n": len(wavs), "sources": [pathlib.Path(w).name for w in wavs],
+            "enrolled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    tmp = registry_path.with_suffix(registry_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(reg))
+    tmp.replace(registry_path)
+    return reg
 
 
 def enroll_identify_only(registry_path: pathlib.Path = REGISTRY, refs: dict | None = None) -> dict:
@@ -139,11 +166,11 @@ def save_human(speaker_id: str, embedding: list[float], registry_path: pathlib.P
 
 
 def identify(wav_path: str | pathlib.Path, registry: dict | None = None,
-             min_score: float = MIN_SCORE, min_margin: float = MIN_MARGIN) -> dict:
+             min_score: float = MIN_SCORE, min_margin: float = MIN_MARGIN, channel: str | None = None) -> dict:
     """Name the speaker of a wav, or say unknown. Returns {"speaker", "score", "margin", "scores", "reason"}."""
     reg = registry if registry is not None else load_or_enroll()
     emb = _embed(wav_path)
-    scores = {n: _cos(emb, e) for n, e in all_voices(reg).items()}
+    scores = {n: _cos(emb, e) for n, e in all_voices(reg, channel).items()}
     return decide(scores, min_score=min_score, min_margin=min_margin)
 
 
@@ -241,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("identify"); i.add_argument("--wav", required=True); i.add_argument("--registry", default=str(REGISTRY))
     d = sub.add_parser("diarize"); d.add_argument("--wav", required=True); d.add_argument("--registry", default=str(REGISTRY))
     ev = sub.add_parser("enroll-voices"); ev.add_argument("--registry", default=str(REGISTRY))
+    ec = sub.add_parser("enroll-channel"); ec.add_argument("--registry", default=str(REGISTRY))
+    ec.add_argument("--channel", required=True); ec.add_argument("--dir", required=True,
+                    help="directory of <voice>_<n>.wav captures recorded through the channel")
     sub.add_parser("list").add_argument("--registry", default=str(REGISTRY))
     a = ap.parse_args(argv)
     rp = pathlib.Path(a.registry)
@@ -248,6 +278,12 @@ def main(argv: list[str] | None = None) -> int:
         reg = enroll_all(rp); print(json.dumps({"enrolled": list(reg["agents"])})); return 0
     if a.cmd == "enroll-voices":
         reg = enroll_identify_only(rp); print(json.dumps({"voices": sorted(reg.get("voices", {}))})); return 0
+    if a.cmd == "enroll-channel":
+        by: dict[str, list] = {}
+        for f in sorted(pathlib.Path(a.dir).glob("*_*.wav")):
+            by.setdefault(f.stem.split("_")[0], []).append(f)
+        reg = enroll_channel(a.channel, by, rp)
+        print(json.dumps({"channel": a.channel, "voices": sorted(reg["channels"][a.channel])})); return 0
     if a.cmd == "identify":
         print(json.dumps(identify(a.wav, load_or_enroll(rp)))); return 0
     if a.cmd == "diarize":
@@ -255,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     reg = load_or_enroll(rp)
     print(json.dumps({"agents": {n: a["wake"] for n, a in reg["agents"].items()},
                       "humans": sorted(reg.get("humans", {}).keys()),
-                      "voices": sorted(reg.get("voices", {}).keys())}))
+                      "voices": sorted(reg.get("voices", {}).keys()),
+                      "channels": {c: sorted(v) for c, v in reg.get("channels", {}).items()}}))
     return 0
 
 

@@ -131,3 +131,38 @@ def test_enroll_all_preserves_humans_and_voices(tmp_path, monkeypatch):
     monkeypatch.setattr(vr, "AGENTS", {"alex": {"wake": ["alex"], "voice_ref": rp}})
     reg = vr.enroll_all(rp)
     assert "graham" in reg["humans"] and "embry" in reg["voices"] and "alex" in reg["agents"]
+
+
+def test_channel_voiceprint_replaces_clean_reference_only_on_that_channel():
+    reg = {"agents": {"a": {"embedding": [1.0, 0.0]}}, "humans": {"h": {"embedding": [0.0, 1.0]}},
+           "channels": {"mic": {"a": {"embedding": [0.6, 0.8]}}}}
+    assert vr.all_voices(reg)["a"] == [1.0, 0.0]
+    mic = vr.all_voices(reg, "mic")
+    assert mic["a"] == [0.6, 0.8] and mic["h"] == [0.0, 1.0]
+    assert vr.all_voices(reg, "none-such")["a"] == [1.0, 0.0]
+
+
+def test_enroll_all_preserves_channels(tmp_path, monkeypatch):
+    import json
+    rp = tmp_path / "reg.json"
+    rp.write_text(json.dumps({"agents": {}, "channels": {"mic": {"alex": {"embedding": [0.3]}}}}))
+    monkeypatch.setattr(vr, "_embed", lambda ref: [0.5])
+    monkeypatch.setattr(vr, "AGENTS", {"alex": {"wake": ["alex"], "voice_ref": rp}})
+    assert vr.enroll_all(rp)["channels"]["mic"]["alex"]["embedding"] == [0.3]
+
+
+def test_enroll_channel_records_sources_and_refuses_bad_embeddings(tmp_path, monkeypatch):
+    import json, pytest
+    rp = tmp_path / "reg.json"
+    rp.write_text(json.dumps({"agents": {}}))
+    monkeypatch.setattr(vr, "_embed", lambda w: [3.0, 4.0])
+    reg = vr.enroll_channel("mic", {"alex": [tmp_path / "alex_1.wav"]}, rp)
+    e = reg["channels"]["mic"]["alex"]
+    assert e["sources"] == ["alex_1.wav"] and abs(e["embedding"][0] - 0.6) < 1e-9
+    monkeypatch.setattr(vr, "_embed", lambda w: [0.0, 0.0])
+    with pytest.raises(SystemExit):
+        vr.enroll_channel("mic", {"jordan": [tmp_path / "j.wav"]}, rp)
+    monkeypatch.setattr(vr, "_embed", lambda w: [float("nan"), 1.0])
+    with pytest.raises(SystemExit):
+        vr.enroll_channel("mic", {"jordan": [tmp_path / "j.wav"]}, rp)
+    assert "jordan" not in json.loads(rp.read_text()).get("channels", {}).get("mic", {})

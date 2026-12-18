@@ -65,8 +65,10 @@ def process(event: dict, maps: list[tuple[str, str]], client: httpx.Client, post
         return {"status": "skipped_error", "event_id": event["event_id"], "error": f"wav unreadable: {type(exc).__name__}"}
     if hashlib.sha256(data).hexdigest() != payload.get("audio_sha256"):
         return {"status": "skipped_error", "event_id": event["event_id"], "error": "wav sha256 differs from event"}
+    # Physical mic audio (no digital sender tag) went speakers->room->mic: score it against mic-channel enrollment.
+    channel = None if payload.get("sender") else "mic"
     out = sp.verify_turn(wav, event["session_id"], event["turn_id"], event["event_id"],
-                         mocked=bool(event.get("mocked")), live=bool(event.get("live")))
+                         mocked=bool(event.get("mocked")), live=bool(event.get("live")), channel=channel)
     out["event"]["event_id"] = f"evt-spk-{event['event_id']}"  # deterministic: retry never double-labels
     sender = payload.get("sender")  # digital feed tag from :8020; None = physical mic. Recorded, never trusted over the voiceprint.
     if isinstance(sender, str) and sender:

@@ -69,7 +69,7 @@ def resolve_payload(verdict: dict, scores: dict[str, float], session_id: str, tu
 
 
 def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, session_id: str, turn_id: str,
-                causation_id: str, mocked: bool, live: bool, evidence_id: str) -> dict:
+                causation_id: str, mocked: bool, live: bool, evidence_id: str, channel: str | None = None) -> dict:
     """VoiceEvent for the :8019 journal. Never carries `sequence` (the journal assigns it)."""
     payload = {
         "speaker_evidence_id": evidence_id, "scope": "full_turn", "decision": verdict["kind"],
@@ -77,6 +77,7 @@ def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, sessio
         "margin": verdict["margin"], "min_score": vr.MIN_SCORE, "min_margin": vr.MIN_MARGIN,
         "scores": {k: round(float(v), 4) for k, v in scores.items()}, "reason": verdict["reason"],
         "allow_personal_memory": verdict["allow_personal_memory"],
+        "enrollment_channel": channel,
     }
     return {
         "schema": "embry.voice_event.v2", "event_id": f"evt-{uuid.uuid4()}", "session_id": session_id,
@@ -89,16 +90,16 @@ def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, sessio
 
 
 def verify_turn(wav: pathlib.Path, session_id: str, turn_id: str, causation_id: str, mocked: bool, live: bool,
-                registry: dict | None = None) -> dict:
+                registry: dict | None = None, channel: str | None = None) -> dict:
     reg = registry if registry is not None else vr.load_or_enroll()
-    decision = vr.identify(wav, registry=reg)
+    decision = vr.identify(wav, registry=reg, channel=channel)
     scores = decision.get("scores", {})
     verdict = classify(decision, reg)
     evidence_id = f"spk-{turn_id}"
     return {
         "verdict": verdict,
         "event": build_event(verdict, scores, _sha256(wav.read_bytes()), session_id, turn_id, causation_id, mocked,
-                             live, evidence_id),
+                             live, evidence_id, channel),
         "resolve": resolve_payload(verdict, scores, session_id, turn_id, evidence_id, reg),
     }
 

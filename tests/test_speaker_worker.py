@@ -106,3 +106,26 @@ def test_sender_tag_is_recorded_with_agreement_and_hash_recomputed(tmp_path, mon
     body = posted[0]
     assert res["status"] == "labelled" and body["payload"]["sender"] == "jordan" and body["payload"]["sender_agrees"] is False
     assert body["receipt_hash"] != "old"
+
+
+def test_worker_scores_physical_mic_on_mic_channel_and_digital_on_clean(tmp_path, monkeypatch):
+    import hashlib
+    wav = tmp_path / "t.wav"; wav.write_bytes(b"x")
+    seen = []
+
+    class C:
+        def post(self, url, json=None):
+            class R:
+                status_code = 200
+                def raise_for_status(self): pass
+            return R()
+
+    def fake_verify(*a, **k):
+        seen.append(k.get("channel"))
+        return {"verdict": {"matched": "alex"}, "resolve": {}, "event": {"event_id": "x", "payload": {}, "receipt_hash": "o"}}
+
+    monkeypatch.setattr(sw.sp, "verify_turn", fake_verify)
+    h = hashlib.sha256(b"x").hexdigest()
+    sw.process(_event(audio_path=str(wav), audio_sha256=h), [], C(), post_memory=False, roots=[tmp_path])
+    sw.process(_event(audio_path=str(wav), audio_sha256=h, sender="alex"), [], C(), post_memory=False, roots=[tmp_path])
+    assert seen == ["mic", None]
