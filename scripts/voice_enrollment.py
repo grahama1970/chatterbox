@@ -272,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     reg_path = pathlib.Path(a.registry) if a.registry else vr.REGISTRY
     reg = vr.load_or_enroll(reg_path)
     agents = {n: x["embedding"] for n, x in reg["agents"].items()}
+    agents.update({n: x["embedding"] for n, x in reg.get("voices", {}).items()})  # identify-only voices collide too
     client = httpx.Client(base_url=MEMORY_URL, timeout=httpx.Timeout(15, connect=2))
 
     import barge_capture as bc

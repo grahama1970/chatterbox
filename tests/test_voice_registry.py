@@ -111,3 +111,23 @@ def test_diarize_scores_enrolled_humans_not_only_agents():
     assert "all_voices(reg)" in inspect.getsource(vr.diarize_file)
     reg = {"agents": {"alex": {"embedding": [1.0, 0.0]}}, "humans": {"graham": {"embedding": [0.0, 1.0]}}}
     assert set(vr.all_voices(reg)) == {"alex", "graham"}
+
+
+def test_identify_only_voices_are_scored_but_never_wake_words():
+    import voice_registry as vr
+    reg = {"agents": {"alex": {"wake": ["alex"], "embedding": [1.0, 0.0]}},
+           "voices": {"embry": {"embedding": [0.0, 1.0]}}}
+    assert set(vr.all_voices(reg)) == {"alex", "embry"}
+    assert vr.wake_routes("hey embry, what time is it", reg) is None
+    assert vr.wake_routes("hey alex, what time is it", reg) == "alex"
+
+
+def test_enroll_all_preserves_humans_and_voices(tmp_path, monkeypatch):
+    import json, voice_registry as vr
+    rp = tmp_path / "reg.json"
+    rp.write_text(json.dumps({"agents": {}, "humans": {"graham": {"embedding": [0.1]}},
+                              "voices": {"embry": {"embedding": [0.2]}}}))
+    monkeypatch.setattr(vr, "_embed", lambda ref: [0.5])
+    monkeypatch.setattr(vr, "AGENTS", {"alex": {"wake": ["alex"], "voice_ref": rp}})
+    reg = vr.enroll_all(rp)
+    assert "graham" in reg["humans"] and "embry" in reg["voices"] and "alex" in reg["agents"]

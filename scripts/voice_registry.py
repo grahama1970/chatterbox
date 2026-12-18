@@ -28,6 +28,13 @@ AGENTS = {
     # wake aliases: "january" (the voice's name) routes to sparta; "jan" is deliberately absent (short, ASR-prone).
     "sparta": {"wake": ["sparta", "january"], "voice_ref": REPO / "voices/january_lavoy.wav"},
 }
+# Voices that must be IDENTIFIED when heard (agent-to-agent listening, item 462) but must not become wake words:
+# wake_routes() reads registry["agents"], so these live in registry["voices"] instead.
+IDENTIFY_ONLY = {
+    "spyke": REPO / "voices/ray_porter.wav",
+    "embry": pathlib.Path("/home/graham/workspace/experiments/agent-skills/skills/persona-dream/"
+                          "voice_clone_candidates/embry_kling_clone_candidate.wav"),  # mounted as /data/embry_ref.wav
+}
 _WAKE_GREETING = r"(?:hey|hi|hello|ok|okay)"
 _PUNCT_OR_END = r"(?=$|[\s,.;:!?])"
 
@@ -69,6 +76,9 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 def enroll_all(registry_path: pathlib.Path = REGISTRY) -> dict:
     reg = {"agents": {}}
+    if registry_path.exists():  # re-enrolling agents must not delete enrolled humans or identify-only voices
+        old = json.loads(registry_path.read_text())
+        reg.update({k: old[k] for k in ("humans", "voices") if k in old})
     for name, spec in AGENTS.items():
         ref = pathlib.Path(spec["voice_ref"])
         if not ref.exists():
@@ -89,7 +99,27 @@ def all_voices(reg: dict) -> dict[str, list[float]]:
     """Every enrolled voice: registered agents plus item-462 enrolled humans (registry["humans"])."""
     out = {n: a["embedding"] for n, a in reg.get("agents", {}).items()}
     out.update({n: h["embedding"] for n, h in reg.get("humans", {}).items() if h.get("embedding")})
+    out.update({n: v["embedding"] for n, v in reg.get("voices", {}).items() if v.get("embedding")})
     return out
+
+
+def enroll_identify_only(registry_path: pathlib.Path = REGISTRY, refs: dict | None = None) -> dict:
+    """Add the identify-only voices (spyke, embry) to registry["voices"]. Add-only and atomic: agents and humans
+    are untouched, and a missing reference file is an error, never a silent skip."""
+    import datetime
+    reg = load_or_enroll(registry_path)
+    for name, ref in (refs if refs is not None else IDENTIFY_ONLY).items():
+        ref = pathlib.Path(ref)
+        if not ref.exists():
+            raise SystemExit(f"voice reference missing for {name}: {ref}")
+        reg.setdefault("voices", {})[name] = {
+            "embedding": _embed(ref), "source": ref.name,
+            "enrolled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+    tmp = registry_path.with_suffix(registry_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(reg))
+    tmp.replace(registry_path)
+    return reg
 
 
 def save_human(speaker_id: str, embedding: list[float], registry_path: pathlib.Path = REGISTRY) -> dict:
@@ -208,18 +238,22 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("enroll"); e.add_argument("--registry", default=str(REGISTRY))
     i = sub.add_parser("identify"); i.add_argument("--wav", required=True); i.add_argument("--registry", default=str(REGISTRY))
     d = sub.add_parser("diarize"); d.add_argument("--wav", required=True); d.add_argument("--registry", default=str(REGISTRY))
+    ev = sub.add_parser("enroll-voices"); ev.add_argument("--registry", default=str(REGISTRY))
     sub.add_parser("list").add_argument("--registry", default=str(REGISTRY))
     a = ap.parse_args(argv)
     rp = pathlib.Path(a.registry)
     if a.cmd == "enroll":
         reg = enroll_all(rp); print(json.dumps({"enrolled": list(reg["agents"])})); return 0
+    if a.cmd == "enroll-voices":
+        reg = enroll_identify_only(rp); print(json.dumps({"voices": sorted(reg.get("voices", {}))})); return 0
     if a.cmd == "identify":
         print(json.dumps(identify(a.wav, load_or_enroll(rp)))); return 0
     if a.cmd == "diarize":
         print(json.dumps(diarize_file(a.wav, load_or_enroll(rp)))); return 0
     reg = load_or_enroll(rp)
     print(json.dumps({"agents": {n: a["wake"] for n, a in reg["agents"].items()},
-                      "humans": sorted(reg.get("humans", {}).keys())}))
+                      "humans": sorted(reg.get("humans", {}).keys()),
+                      "voices": sorted(reg.get("voices", {}).keys())}))
     return 0
 
 
