@@ -129,3 +129,56 @@ def test_worker_scores_physical_mic_on_mic_channel_and_digital_on_clean(tmp_path
     sw.process(_event(audio_path=str(wav), audio_sha256=h), [], C(), post_memory=False, roots=[tmp_path])
     sw.process(_event(audio_path=str(wav), audio_sha256=h, sender="alex"), [], C(), post_memory=False, roots=[tmp_path])
     assert seen == ["mic", None]
+
+
+def test_worker_journals_memory_speaker_resolved_caused_by_the_final_transcript(tmp_path, monkeypatch):
+    import hashlib
+    wav = tmp_path / "t.wav"; wav.write_bytes(b"x")
+    posted = []
+
+    class C:
+        def post(self, url, json=None):
+            posted.append(json)
+            class R:
+                status_code = 200
+                def raise_for_status(self): pass
+            return R()
+
+    def fake_verify(*a, **k):
+        return {"verdict": {"matched": "alex"}, "resolve": {"speaker_evidence_id": "spk-1"},
+                "event": {"event_id": "x", "created_at": "t", "payload": {}, "receipt_hash": "o"}}
+
+    monkeypatch.setattr(sw.sp, "verify_turn", fake_verify)
+    monkeypatch.setattr(sw.sp, "post", lambda url, body: {"status": "known", "speaker_id": "alex",
+                                                          "confidence": 0.9, "allow_personal_memory": False})
+    ev = _event(audio_path=str(wav), audio_sha256=hashlib.sha256(b"x").hexdigest())
+    sw.process(ev, [], C(), post_memory=True, roots=[tmp_path])
+    m = [p for p in posted if p.get("type") == "memory.speaker_resolved"]
+    assert len(m) == 1 and m[0]["causation_id"] == ev["event_id"] and m[0]["payload"]["speaker_id"] == "alex"
+
+
+def test_retry_after_label_409_still_resolves_and_journals_memory_speaker_resolved(tmp_path, monkeypatch):
+    import hashlib
+    wav = tmp_path / "t.wav"; wav.write_bytes(b"x")
+    posted = []
+
+    class C:
+        def post(self, url, json=None):
+            posted.append(json)
+            first = json.get("type") != "memory.speaker_resolved"
+
+            class R:
+                status_code = 409 if first else 200
+                def raise_for_status(self): pass
+            return R()
+
+    monkeypatch.setattr(sw.sp, "verify_turn", lambda *a, **k: {
+        "verdict": {"matched": "alex"}, "resolve": {"speaker_evidence_id": "spk-1"},
+        "event": {"event_id": "x", "created_at": "t", "payload": {}, "receipt_hash": "o"}})
+    monkeypatch.setattr(sw.sp, "post", lambda url, body: {"status": "known", "speaker_id": "alex",
+                                                          "confidence": 0.9, "allow_personal_memory": False})
+    ev = _event(audio_path=str(wav), audio_sha256=hashlib.sha256(b"x").hexdigest())
+    res = sw.process(ev, [], C(), post_memory=True, roots=[tmp_path])
+    m = [p for p in posted if p.get("type") == "memory.speaker_resolved"]
+    assert res["status"] == "labelled" and res["journal_status"] == 409
+    assert len(m) == 1 and m[0]["causation_id"] == ev["event_id"]

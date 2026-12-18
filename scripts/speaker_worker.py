@@ -80,8 +80,25 @@ def process(event: dict, maps: list[tuple[str, str]], client: httpx.Client, post
     if r.status_code != 409:  # 409 = already journaled by an earlier attempt
         r.raise_for_status()
     memory = None
-    if post_memory and r.status_code != 409:  # 409: an earlier attempt journaled this label; do not re-derive it
+    # Resolution and its journal write are retried independently of the label: on a retry the label answers 409, but
+    # Memory resolution / memory.speaker_resolved may not have completed, so they always run (both are idempotent:
+    # speaker_evidence_id and evt-mspk-<id> are deterministic, and a 409 on the journal write is tolerated).
+    if post_memory:
         memory = sp.post(sp.MEMORY_URL, out["resolve"])
+        # Journal Memory's answer so chat_projection's chain (memory.speaker_resolved -> memory.intent_resolved) can start.
+        rev = {"schema": "embry.voice_event.v2", "event_id": f"evt-mspk-{event['event_id']}",
+               "session_id": event["session_id"], "turn_id": event["turn_id"], "type": "memory.speaker_resolved",
+               "created_at": out["event"]["created_at"], "causation_id": event["event_id"],
+               "correlation_id": event["session_id"], "producer": sp.PRODUCER,
+               "mocked": bool(event.get("mocked")), "live": bool(event.get("live")),
+               "artifact_hashes": {}, "payload": {
+                   "status": memory.get("status"), "speaker_id": memory.get("speaker_id"),
+                   "confidence": memory.get("confidence"), "allow_personal_memory": memory.get("allow_personal_memory"),
+                   "speaker_evidence_id": out["resolve"]["speaker_evidence_id"]}}
+        rev["receipt_hash"] = hashlib.sha256(json.dumps(rev["payload"], sort_keys=True).encode()).hexdigest()
+        rr = client.post(f"{BASE}/v1/listener/events", json=rev)
+        if rr.status_code != 409:
+            rr.raise_for_status()
     return {"status": "labelled", "event_id": event["event_id"], "verdict": out["verdict"],
             "journal_status": r.status_code, "memory_status": (memory or {}).get("status")}
 
