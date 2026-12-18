@@ -979,3 +979,10 @@ journal events; speaks via chatterbox-speak stream (embry --voice embry; horus -
    STILL OPEN (462 not checked off): (1) speaker producer: journal speaker.verification.completed + Memory /speaker/resolve per turn,
    needs owner answers: whole-turn vs trailing window, score/margin for graham vs unknown, guest handling; (2) enrollment still on
    the 1.4s webrtcvad timer, swap to :8020 events; (3) mid-sentence pause test on Smart Turn; (2)(3) need audio, owner on a call.
+
+   462 STATUS 2026-12-18: speaker producer landed 1ed0441 (scripts/speaker_producer.py, full-turn scoring, fail-closed guests;
+   deepseek PASS /tmp/review-462h-receipt.json; offline dry run on /tmp/enroll-answer2.wav -> graham 0.885 margin 0.311).
+   Owner decisions: Q1 full turn; Q2 no strictness now (registry 0.62/0.06); Q3 guest handling needs Graham's authorization (fail closed).
+   LATER, to explore (owner 2026-12-18): stronger identity = voice match + password + $ops-camera, possibly Microsoft Authenticator
+   if cost is low (cost/feasibility NOT researched). STILL OPEN: --post round trip to :8019/Memory not yet run; live per-turn audio
+   from :8020; 1.4s enrollment timer swap; mid-sentence pause test (audio items wait for the call to end).
