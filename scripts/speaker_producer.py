@@ -69,7 +69,8 @@ def resolve_payload(verdict: dict, scores: dict[str, float], session_id: str, tu
 
 
 def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, session_id: str, turn_id: str,
-                causation_id: str, mocked: bool, live: bool, evidence_id: str, channel: str | None = None) -> dict:
+                causation_id: str, mocked: bool, live: bool, evidence_id: str, channel: str | None = None,
+                segments: list[dict] | None = None) -> dict:
     """VoiceEvent for the :8019 journal. Never carries `sequence` (the journal assigns it)."""
     payload = {
         "speaker_evidence_id": evidence_id, "scope": "full_turn", "decision": verdict["kind"],
@@ -77,7 +78,7 @@ def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, sessio
         "margin": verdict["margin"], "min_score": vr.MIN_SCORE, "min_margin": vr.MIN_MARGIN,
         "scores": {k: round(float(v), 4) for k, v in scores.items()}, "reason": verdict["reason"],
         "allow_personal_memory": verdict["allow_personal_memory"],
-        "enrollment_channel": channel,
+        "enrollment_channel": channel, "segments": segments or [],
     }
     return {
         "schema": "embry.voice_event.v2", "event_id": f"evt-{uuid.uuid4()}", "session_id": session_id,
@@ -87,6 +88,59 @@ def build_event(verdict: dict, scores: dict[str, float], wav_sha256: str, sessio
         "artifact_hashes": {"turn_wav_sha256": wav_sha256},
         "receipt_hash": _sha256(json.dumps(payload, sort_keys=True).encode()), "payload": payload,
     }
+
+
+SEG_WIN_S, SEG_HOP_S, SEG_MIN_MARGIN = 1.5, 0.5, 0.1
+
+
+def segments(wav: pathlib.Path, reg: dict, channel: str | None = None) -> list[dict]:
+    """Additive to the full-turn verdict: label 1.5 s windows (0.5 s hop) whose margin >= 0.1; a run of unresolved
+    windows between two DIFFERENT confident speakers becomes kind 'overlap' naming both (measured 2026-12-19:
+    mixed alex+jordan windows score margin 0.004-0.019, single-speaker windows 0.13-0.25). Never drives memory."""
+    import tempfile
+    import wave
+    with wave.open(str(wav)) as w:
+        params, sr, n = w.getparams(), w.getframerate(), w.getnframes()
+        bw, raw = w.getsampwidth() * w.getnchannels(), w.readframes(n)
+    if n == 0 or sr < 2:
+        return []  # nothing to label; also keeps hop > 0
+    win, hop = int(SEG_WIN_S * sr), int(SEG_HOP_S * sr)
+    starts = list(range(0, max(n - win, 0) + 1, hop))
+    if n > win and starts[-1] + win < n:
+        starts.append(n - win)  # trailing audio shorter than a hop still gets scored
+    centers = [(st + min(st + win, n)) / 2 / sr for st in starts]
+    total = n / sr
+    labels: list[tuple[float, float, str | None]] = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, st in enumerate(starts):
+            f = pathlib.Path(td) / f"w{st}.wav"
+            with wave.open(str(f), "wb") as o:
+                o.setparams(params)
+                o.writeframes(raw[st * bw:(st + win) * bw])
+            sc = sorted(vr.identify(f, registry=reg, channel=channel).get("scores", {}).items(), key=lambda x: -x[1])
+            ok = bool(sc) and (len(sc) == 1 or sc[0][1] - sc[1][1] >= SEG_MIN_MARGIN)
+            # Each window owns the span between the midpoints to its neighbours' centres: contiguous, no overlap,
+            # first starts at 0 and last ends at the clip end.
+            s = 0.0 if i == 0 else (centers[i - 1] + centers[i]) / 2
+            e = total if i == len(starts) - 1 else (centers[i] + centers[i + 1]) / 2
+            labels.append((round(s, 3), round(e, 3), sc[0][0] if ok else None))
+    runs: list[dict] = []
+    for s, e, who in labels:
+        if runs and runs[-1]["who"] == who:
+            runs[-1]["end_s"] = e
+        else:
+            runs.append({"start_s": s, "end_s": e, "who": who})
+    out = []
+    for i, r in enumerate(runs):
+        if r["who"] is not None:
+            out.append({"start_s": r["start_s"], "end_s": r["end_s"], "kind": "speaker", "speakers": [r["who"]]})
+            continue
+        prev = runs[i - 1]["who"] if i else None
+        nxt = runs[i + 1]["who"] if i + 1 < len(runs) else None
+        both = prev and nxt and prev != nxt
+        out.append({"start_s": r["start_s"], "end_s": r["end_s"], "kind": "overlap" if both else "unresolved",
+                    "speakers": [prev, nxt] if both else []})
+    return out
 
 
 def verify_turn(wav: pathlib.Path, session_id: str, turn_id: str, causation_id: str, mocked: bool, live: bool,
@@ -99,7 +153,7 @@ def verify_turn(wav: pathlib.Path, session_id: str, turn_id: str, causation_id: 
     return {
         "verdict": verdict,
         "event": build_event(verdict, scores, _sha256(wav.read_bytes()), session_id, turn_id, causation_id, mocked,
-                             live, evidence_id, channel),
+                             live, evidence_id, channel, segments(wav, reg, channel)),
         "resolve": resolve_payload(verdict, scores, session_id, turn_id, evidence_id, reg),
     }
 
