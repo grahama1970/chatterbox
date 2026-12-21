@@ -11,8 +11,9 @@ memory graph and a way to maintain it:
   writes ONE `persona_memory` document (`record_type=journal_entry`) and
   `persona_memory_edges` docs (`recalls`) linking it into the graph.
 - `persona_memory_curate.py` — the curation interface. List / show (with the ToM
-  edges and their neighbours) / edit / retract / mood, all through memory daemon
-  HTTP endpoints.
+  edges and their neighbours) / edit / retract / restore / history / mood, all
+  through memory daemon HTTP endpoints. Retraction is reversible and audited; the
+  CLI never hard-deletes.
 
 The selection design follows the persona-dream journal R&D (intensity scoring,
 seeded dream jitter, per-mode source-role bias, tension left standing, source-bound
@@ -58,6 +59,47 @@ Measured on jordan, same line, base-affect route (librosa pyin, 2026-12-21):
 The delivery knob changes duration by +21–32% and f0 by +15–18 Hz on this voice. It is a
 real acoustic change, not a blind-eared "sounds sad" claim: no listener test was run.
 
+## Memory lifecycle: retract → restore
+
+Retirement is a reversible state on the record, not a delete. Memory stamps the
+record, removes its incident graph edges and appends an immutable audit row that
+carries those edges; `restore` clears the stamps and replays only edges whose other
+endpoint is still live.
+
+```mermaid
+flowchart LR
+  C[persona_memory_curate retract] --> W[POST /persona-memory/retract]
+  W --> S[stamp retracted_at / retraction_actor / retraction_reason / retraction_id]
+  W --> E[delete incident persona_memory_edges]
+  W --> A[insert persona_memory_lifecycle row + edge_snapshots]
+  A --> RB1[read-back: lifecycle row, default /list hides the record]
+  C2[persona_memory_curate restore] --> W2[POST /persona-memory/restore]
+  W2 --> U[clear the four stamps]
+  W2 --> R2[re-insert audited edges whose other endpoint is live]
+  W2 --> A2[insert fresh lifecycle row, operation=restore]
+  A2 --> RB2[read-back: record visible again, stamps null]
+  RB1 -. mismatch .-> F[RuntimeError, exit 2]
+  RB2 -. mismatch .-> F
+```
+
+Observed contract (service sha `910ebfb8`, :8601):
+
+| item | value |
+|---|---|
+| request | `POST /persona-memory/{retract,restore}` body `{key, actor, reason}` (extra=forbid; blank actor/reason → 422) |
+| success | `{ok, operation, committed, already_retracted\|already_active, target_ref, retraction_id, audit_ref, edge_refs_changed, retracted}` |
+| typed refusals | 404 `persona_memory_not_found`; 409 `lifecycle_audit_missing`, `retraction_changed_retry`, `edge_key_reused`, `edge_collection_unavailable`, `audited_edge_not_incident_to_target`; 503 `lifecycle_storage_unavailable` |
+| record stamps | `retracted_at`, `retraction_reason`, `retraction_actor`, `retraction_id` |
+| audit collection | `persona_memory_lifecycle`, schema `memory.persona_memory_lifecycle.v1`, keyed by `target_ref`, carrying `operation`, `reason`, `actor`, `occurred_at`, `retraction_id`, `edge_refs`, `edge_snapshots`, `endpoint_collections`, `skipped_edge_refs` |
+| visibility | `/list`, `/recall`, `by-keys` and `/persona/mood` exclude retracted rows; `/list` exposes them only with `include_retracted: true` |
+
+The CLI does not trust the endpoint's own success: `_lifecycle_call` selects the audit
+row by `audit_ref`, checks actor/reason/operation and retraction id against it, then
+re-reads both the default and `include_retracted` views. It raises unless all reads
+agree. `edit` refuses locally while `retracted_at` is set (Memory also refuses `/upsert`
+with 422). `history <key>` reads the append-only lifecycle rows; normal `show` remains
+usable without the lifecycle collection.
+
 ## Runtime flow
 
 ```mermaid
@@ -96,16 +138,21 @@ flowchart TD
 | `scripts/persona_journal_nightly.py:343` | `journal_one` | per-persona orchestration; draft/receipt written before the memory write |
 | `scripts/persona_journal_nightly.py:395` | `main` | commas personas, exit 3 when credits exhausted, 1 on failure, 0 on success |
 | `scripts/persona_graph.py:32` | `RELATIONSHIPS` | added the 7 agreed edge names (`involves_persona`, `about_project`, `resolves`, `observed`, `recalls`, `mentions_persona`, `mentions_media`) |
-| `scripts/persona_memory_curate.py:70` | `list_memories` | `/list` with filters; refuses an unbounded scan |
-| `scripts/persona_memory_curate.py:88` | `edges_of` | outgoing (`_from`) and incoming (`_to`) edges from `persona_memory_edges` |
-| `scripts/persona_memory_curate.py:99` | `show_memory` | doc + edges + `/recall/by-keys` neighbours |
-| `scripts/persona_memory_curate.py:120` | `edit_memory` | read-modify-write through `/upsert`; strips non-store fields (validator is extra=forbid); `persona_profile` needs `--as-human` |
-| `scripts/persona_memory_curate.py:148` | `retract_memory` | refuses locally with an explicit reason: `/retract` is sparta_controls-only and a Memory-owned delete is irreversible |
+| `scripts/persona_memory_curate.py:167` | `list_memories` | `/list` with filters; refuses an unbounded scan; `--include-retracted` is the audit view |
+| `scripts/persona_memory_curate.py:189` | `_document_by_key` | single-key read; asserts at most one row, and no row at all when `include_retracted` is false for a retracted record |
+| `scripts/persona_memory_curate.py:205` | `lifecycle_for` | `persona_memory_lifecycle` rows for `persona_memory/<key>`, schema-validated and sorted by `occurred_at` |
+| `scripts/persona_memory_curate.py:218` | `edges_of` | outgoing (`_from`) and incoming (`_to`) edges from `persona_memory_edges` |
+| `scripts/persona_memory_curate.py:230` | `show_memory` | doc + edges + `/recall/by-keys` neighbours; optional `--include-retracted` displays the stamps |
+| `scripts/persona_memory_curate.py:254` | `edit_memory` | read-modify-write through `/upsert`; refuses a retracted record locally; `persona_profile` needs `--as-human`; strips non-store fields |
+| `scripts/persona_memory_curate.py:290` | `_lifecycle_call` | POST + independent read-back; matches the exact audit_ref and actor/reason, then checks default and `include_retracted` reads |
+| `scripts/persona_memory_curate.py:347` | `retract_memory` / `restore_memory` | the two lifecycle operations; no hard-delete fallback exists |
+| `scripts/persona_memory_curate.py:205` | `lifecycle_for` | explicit `history <key>` audit read; schema-validates and orders rows |
+| `scripts/persona_memory_curate.py:368` | `mood_for` | validates `/persona/mood` through `persona_memory.MoodState` and surfaces non-200 details |
 | `scripts/persona_memory.py` | `mood` / `MoodState` / `MoodDriver` | Pydantic-validated `POST /persona/mood` (`memory.persona_mood.v1`); raises on non-200 or schema mismatch |
 | `scripts/persona_memory.py` | `mood_delivery` / `MOOD_DELIVERY` | mood label → `tone` + `intensity` from chatterbox-speak's calibrated palette; neutral/unknown → `{}` |
 | `scripts/persona_memory.py` | `delivery_for(persona, memories, mood_state=None)` | mood is the floor; first `delivery:*` memory tag per key overrides it |
 | `scripts/audible_exchange.py` | turn loop | fetches `pm.mood(target)` each turn; a failure prints `WARN ... persona mood unavailable` and is recorded in the receipt, never treated as neutral; `mood` + `delivery` stored in `receipt_turns` |
-| `scripts/persona_memory_curate.py:153` | `mood_for` | `/persona/mood`; 404 reported as HTTP 404 until Memory deploys it |
+| `scripts/persona_memory_curate.py:355` | `mood_for` | `/persona/mood`; non-200 reported with Memory's own reason string |
 | `scripts/persona_journal_nightly.py:316` | `persist_draft` | persists an already-paid `journal_draft.json` without calling any model again (used to replay after the daemon allow landed) |
 | `scripts/persona_mood_events.py:68` | `ThrashRecord` / `PendingAsk` / `EmotionalEvent` | strict Pydantic shapes for the two local sources and the exact `emotional_event` document |
 | `scripts/persona_mood_events.py:121` | `_persona_for_session` / `_persona_for_name` | attribution ONLY on exact persona name or known persona session id; no guessing |
@@ -143,9 +190,17 @@ rule and the `/list` persona_id bound. After that sha landed:
 - **Curation CLI live**: `list --persona alex` (5 of 16 rows), `list --record-type`,
   `show` (document + edges), `edit` round-trip via `/upsert` (updated 1; a no-op edit left
   `text`/`claim`/`retrieval_text`/`tags` unchanged after the round-1 fix).
-- **`retract`**: `POST /retract` on `persona_memory` → 422 `literal_error` for `collection`
-  (the live endpoint accepts `sparta_controls` only). No delete path for persona_memory yet;
-  asked Memory for the sanctioned retirement path.
+- **`retract` pre-lifecycle**: `POST /retract` on `persona_memory` → 422 `literal_error` for
+  `collection` (the live endpoint accepts `sparta_controls` only). Superseded by the
+  keyed `/persona-memory/retract|restore` surface below.
+- **Lifecycle CLI live end-to-end (2026-12-21)**: synthetic pair/edge through the real :8601
+  daemon and `persona_memory_curate.py`; `retract` committed with audit_ref, repeat retract was
+  idempotent, default `show` hid the event, `--include-retracted` returned its stamps, the
+  incident edge disappeared, its mood driver disappeared, and `/upsert` returned 422. The
+  same CLI then restored it; default `show` found it again, the edge and mood driver returned,
+  and `history` read ordered `retract`, `restore` rows. Live summary receipt:
+  `/tmp/chatterbox-persona-lifecycle-e2e.json` (synthetic IDs and source refs are kept in a
+  separate `/tmp` cleanup-key file, not in this report).
 - **Review round 1 (deepseek)**: 3 DEFECTs found and fixed — `journal_document` title used
   `run_dir.name` (NameError), `edit_memory` nulled fields on absent options, edge/neighbour
   reads swallowed non-200. Round 2 found a `run()`/`main()` exit-code DEFECT (refused stores
@@ -156,11 +211,8 @@ rule and the `/list` persona_id bound. After that sha landed:
 - **Mood-event cron**: `chatterbox-persona-mood-events` registered, interval 1m, daemon
   `/scheduled` lists it (the pending-ask window is < the broker's 600 s expiry, so a daily
   cron could not see an unanswered ask).
-- **Unresolved**: Memory's soft-retract/restore build is blocked on its own external-cap
-  refusal and needs owner direction; the contract (retract/restore by key, `retraction_*`
-  stamps, incident edges retracted with the same `retraction_id`, exclusion from
-  recall/list/by-keys/mood, `include_retracted` for audit) is agreed and will be wired
-  into `persona_memory_curate.py` when it deploys.
+- The Memory-side restore `ValidationError` on Arango `_id`/`_rev` was reported and fixed by
+  the Memory lane; the live Chatterbox CLI read-back above passed on the corrected service.
 - `mood --persona alex` before the sha: HTTP 404 (documented as the expected pre-deploy state).
 
 ## Risks / open
@@ -169,8 +221,8 @@ rule and the `/list` persona_id bound. After that sha landed:
   persona profile, and no `persona_profile` collection exists on :8601. `disagreement`,
   `resolution`, `teammate_help` are emitted explicitly (`emit`/`resolve`), not inferred.
 - The legacy keys `…-journal-alex` / `…-journal-jordan` (from the first draft run, before
-  `entry_date` became the key suffix) remain until Memory's retirement path is known; new
-  runs key as `{persona_id}-journal-{entry_date}`.
+  `entry_date` became the key suffix) remain; cleanup is still separate from this lifecycle
+  verification. New runs key as `{persona_id}-journal-{entry_date}`.
 - The nightly cron uses `--allow-metered`; when the prepaid balance is gone the run
   exits 3 and does not retry or fall back.
 - `/persona/mood` label thresholds are Memory's; this repo only displays the returned label
