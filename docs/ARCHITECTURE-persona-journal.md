@@ -19,6 +19,45 @@ seeded dream jitter, per-mode source-role bias, tension left standing, source-bo
 named facts) and is implemented locally, so the nightly job has no runtime dependency
 on the persona-dream repo.
 
+Plus the mood loop that closes the circuit:
+
+- `persona_mood_events.py` — producers that turn a persona's real friction into
+  `emotional_event` rows (`thrash` from ops-magpie's thrash log, `unanswered_ask` from
+  pending intercom asks, plus explicit `emit`/`resolve`). Cron every minute.
+- `persona_memory.mood()` / `mood_delivery()` — `/persona/mood` label → chatterbox-speak
+  `tone` + `intensity`, applied in `audible_exchange.py` as the voice's floor.
+
+## Mood → voice
+
+```mermaid
+flowchart LR
+  T[thrash-events.jsonl] --> P[persona_mood_events.run]
+  A[pending-asks/*.json] --> P
+  P --> E[POST /store emotional_event]
+  E --> M[POST /persona/mood]
+  M --> D[persona_memory.mood_delivery]
+  D --> F[delivery_for: mood floor, delivery:* tags override]
+  F --> R[render_line -> chatterbox-speak speak --tone --intensity]
+```
+
+Mapping (label → tone/intensity, all tone names exist in chatterbox-speak `TONE_AXES`):
+`depressed → serious_low_energy/low`, `irritable → firm_boundary/medium`,
+`anxious → careful_concerned/medium`, `pensive → calm_precise/low`,
+`content → neutral_warm/medium`, `happy|elated → relieved/medium`. `neutral` (or an
+unknown label) emits no override.
+
+Measured on jordan, same line, base-affect route (librosa pyin, 2026-12-21):
+
+| delivery | duration | f0 median | rms |
+|---|---|---|---|
+| none (neutral) | 4.44 s | 171.7 Hz | 0.048 |
+| tone serious_low_energy, intensity low | 5.88 s | 188.3 Hz | 0.082 |
+| tone grief_safe, intensity low | 5.85 s | 186.7 Hz | 0.077 |
+| tone calm_precise, intensity low | 5.38 s | 189.4 Hz | 0.082 |
+
+The delivery knob changes duration by +21–32% and f0 by +15–18 Hz on this voice. It is a
+real acoustic change, not a blind-eared "sounds sad" claim: no listener test was run.
+
 ## Runtime flow
 
 ```mermaid
@@ -61,7 +100,11 @@ flowchart TD
 | `scripts/persona_memory_curate.py:88` | `edges_of` | outgoing (`_from`) and incoming (`_to`) edges from `persona_memory_edges` |
 | `scripts/persona_memory_curate.py:99` | `show_memory` | doc + edges + `/recall/by-keys` neighbours |
 | `scripts/persona_memory_curate.py:120` | `edit_memory` | read-modify-write through `/upsert`; strips non-store fields (validator is extra=forbid); `persona_profile` needs `--as-human` |
-| `scripts/persona_memory_curate.py:148` | `retract_memory` | `/retract` call, response reported verbatim (exit 1 on non-200) |
+| `scripts/persona_memory_curate.py:148` | `retract_memory` | refuses locally with an explicit reason: `/retract` is sparta_controls-only and a Memory-owned delete is irreversible |
+| `scripts/persona_memory.py` | `mood` / `MoodState` / `MoodDriver` | Pydantic-validated `POST /persona/mood` (`memory.persona_mood.v1`); raises on non-200 or schema mismatch |
+| `scripts/persona_memory.py` | `mood_delivery` / `MOOD_DELIVERY` | mood label → `tone` + `intensity` from chatterbox-speak's calibrated palette; neutral/unknown → `{}` |
+| `scripts/persona_memory.py` | `delivery_for(persona, memories, mood_state=None)` | mood is the floor; first `delivery:*` memory tag per key overrides it |
+| `scripts/audible_exchange.py` | turn loop | fetches `pm.mood(target)` each turn; a failure prints `WARN ... persona mood unavailable` and is recorded in the receipt, never treated as neutral; `mood` + `delivery` stored in `receipt_turns` |
 | `scripts/persona_memory_curate.py:153` | `mood_for` | `/persona/mood`; 404 reported as HTTP 404 until Memory deploys it |
 | `scripts/persona_journal_nightly.py:316` | `persist_draft` | persists an already-paid `journal_draft.json` without calling any model again (used to replay after the daemon allow landed) |
 | `scripts/persona_mood_events.py:68` | `ThrashRecord` / `PendingAsk` / `EmotionalEvent` | strict Pydantic shapes for the two local sources and the exact `emotional_event` document |
@@ -105,7 +148,19 @@ rule and the `/list` persona_id bound. After that sha landed:
   asked Memory for the sanctioned retirement path.
 - **Review round 1 (deepseek)**: 3 DEFECTs found and fixed — `journal_document` title used
   `run_dir.name` (NameError), `edit_memory` nulled fields on absent options, edge/neighbour
-  reads swallowed non-200. Round 2 review dispatched over all four files.
+  reads swallowed non-200. Round 2 found a `run()`/`main()` exit-code DEFECT (refused stores
+  exited 0); fixed and round 3 passed. Landed as `18fed8a`.
+- **Mood → voice landed** as `d0a34f2` (reviewed: `.review/persona_mood_voice_receipt.json`).
+  Live: `pm.mood("alex")` → `memory.persona_mood.v1 neutral 0.0 0.0 drivers 0` → delivery `{}`;
+  schema guard rejects a wrong `schema` and a driver without `weight`.
+- **Mood-event cron**: `chatterbox-persona-mood-events` registered, interval 1m, daemon
+  `/scheduled` lists it (the pending-ask window is < the broker's 600 s expiry, so a daily
+  cron could not see an unanswered ask).
+- **Unresolved**: Memory's soft-retract/restore build is blocked on its own external-cap
+  refusal and needs owner direction; the contract (retract/restore by key, `retraction_*`
+  stamps, incident edges retracted with the same `retraction_id`, exclusion from
+  recall/list/by-keys/mood, `include_retracted` for audit) is agreed and will be wired
+  into `persona_memory_curate.py` when it deploys.
 - `mood --persona alex` before the sha: HTTP 404 (documented as the expected pre-deploy state).
 
 ## Risks / open
@@ -119,4 +174,6 @@ rule and the `/list` persona_id bound. After that sha landed:
 - The nightly cron uses `--allow-metered`; when the prepaid balance is gone the run
   exits 3 and does not retry or fall back.
 - `/persona/mood` label thresholds are Memory's; this repo only displays the returned label
-  and drivers.
+  and drivers and maps the label to delivery knobs.
+- The mood → voice mapping was measured for acoustic change, not for perceived emotion; a
+  blind listener test has not been run.
