@@ -30,7 +30,10 @@ EDGE_COLLECTION = "persona_memory_edges"
 PERSONA_ID = {"alex": "alex-pentester-spyke", "jordan": "jordan-compliance-spyke", "embry": "embry", "sparta": "sparta"}
 MEDIA_KINDS = {"sound", "image", "video_snippet", "youtube_snippet", "text"}
 RELATIONSHIPS = {"same_character", "related_experience", "depicts", "sounds_like", "video_evidence",
-                 "shared_with", "caused_by", "follows"}
+                 "shared_with", "caused_by", "follows",
+                 # agreed persona-memory edge vocabulary (memory session 01a1ad5c)
+                 "involves_persona", "about_project", "resolves", "observed", "recalls",
+                 "mentions_persona", "mentions_media"}
 SENSE_KEYS = ("sight", "sound", "touch", "taste", "smell", "temperature")
 
 
