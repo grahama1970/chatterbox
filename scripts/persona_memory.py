@@ -24,6 +24,7 @@ import subprocess
 import sys
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 MEMORY_URL = os.environ.get("CHATTERBOX_MEMORY_URL", "http://127.0.0.1:8601")
 MAGPIE = pathlib.Path.home() / ".agents/skills/ops-magpie/run.sh"
@@ -96,9 +97,13 @@ def recall_persona_memories(persona: str, query: str, k: int = 4, client=None) -
     return {"memories": memories[: int(k)], "source": "recall"}
 
 
-def delivery_for(persona: str, memories: list[dict]) -> dict:
-    """Delivery knobs for chatterbox-speak from delivery:* tags on recalled persona memories (empty if none)."""
-    out: dict = {}
+def delivery_for(persona: str, memories: list[dict], mood_state: dict | None = None) -> dict:
+    """Delivery knobs for chatterbox-speak: the persona's current MOOD is the floor, delivery:* memory tags the
+    colour. chatterbox-speak's own rule is the same one ("the persona's situation is the ceiling, the exchange is
+    the colour inside it"), so a memory tag that names tone/intensity wins and everything else stays from the mood.
+    Empty when the persona is neutral and no memory carries delivery."""
+    out = dict(mood_delivery(mood_state) if mood_state else {})
+    from_memory: dict = {}
     for m in memories or []:
         for tag in m.get("tags") or []:
             if not tag.startswith("delivery:"):
@@ -106,16 +111,86 @@ def delivery_for(persona: str, memories: list[dict]) -> dict:
             _, key, value = tag.split(":", 2) if tag.count(":") >= 2 else (tag, "", "")
             if key == "planned_pauses":
                 if value in ("1", "true", "yes"):
-                    out["planned_pauses"] = True
+                    from_memory["planned_pauses"] = True
             elif key in ("exaggeration", "volume_db"):
-                if key not in out and value:
+                if key not in from_memory and value:
                     try:
-                        out[key] = float(value)
+                        from_memory[key] = float(value)
                     except ValueError:
                         pass
-            elif key in DELIVERY_FLAGS and value and key not in out:
-                out[key] = value
+            elif key in DELIVERY_FLAGS and value and key not in from_memory:
+                from_memory[key] = value
+    # The first memory tag wins over later ones (unchanged), and the memories win over the mood floor.
+    out.update(from_memory)
     return out
+
+
+# Mood label -> chatterbox-speak calibrated tone + intensity. Tone names are the skill's TONE_AXES palette, so the
+# same label moves the same axis whether it arrives as --tone (this path) or inside a persona_dream emotional context.
+MOOD_DELIVERY = {
+    "depressed": {"tone": "serious_low_energy", "intensity": "low"},
+    "irritable": {"tone": "firm_boundary", "intensity": "medium"},
+    "anxious": {"tone": "careful_concerned", "intensity": "medium"},
+    "pensive": {"tone": "calm_precise", "intensity": "low"},
+    "content": {"tone": "neutral_warm", "intensity": "medium"},
+    "happy": {"tone": "relieved", "intensity": "medium"},
+    "elated": {"tone": "relieved", "intensity": "medium"},
+}
+MOOD_SCHEMA = "memory.persona_mood.v1"
+
+
+class MoodDriver(BaseModel):
+    """One driver row from /persona/mood (extra fields such as retention_text are kept, not dropped)."""
+
+    model_config = ConfigDict(extra="allow")
+    event_kind: str = Field(min_length=1)
+    weight: float = Field(ge=0.0)
+    valence: float
+    arousal: float
+
+
+class MoodState(BaseModel):
+    """POST /persona/mood answer (memory.persona_mood.v1). Validation is schema-only via Pydantic."""
+
+    model_config = ConfigDict(extra="allow")
+    schema_name: str = Field(alias="schema")
+    persona_id: str = Field(min_length=1)
+    mood: str = Field(min_length=1)
+    valence: float
+    arousal: float
+    drivers: list[MoodDriver]
+
+    @field_validator("schema_name")
+    @classmethod
+    def _schema(cls, v: str) -> str:
+        if v != MOOD_SCHEMA:
+            raise ValueError(f"mood schema {v!r} != {MOOD_SCHEMA!r}")
+        return v
+
+
+def mood(persona: str, client=None) -> dict:
+    """POST /persona/mood for the agent's persona id. Raises on any non-200 or schema mismatch: a mood read
+    failure is reported, never turned into a neutral baseline."""
+    if persona not in PERSONA_ID:
+        raise RuntimeError(f"no memory persona id for audible agent {persona!r} (known: {sorted(PERSONA_ID)})")
+    c = client or _client()
+    d = _post_json(c, "/persona/mood", {"persona_id": PERSONA_ID[persona]}, "persona mood")
+    try:
+        return MoodState.model_validate(d).model_dump(by_alias=True)
+    except ValidationError as e:
+        raise RuntimeError(f"persona mood payload failed schema: {e}") from e
+
+
+def mood_delivery(mood_state: dict | None) -> dict:
+    """Mood -> delivery knobs, with provenance so the receipt can show WHY the voice changed. Neutral or an
+    unknown label yields no override (the voice keeps its default), and that is stated, not inferred."""
+    if not mood_state:
+        return {}
+    label = str(mood_state.get("mood") or "").strip().lower()
+    knobs = MOOD_DELIVERY.get(label)
+    if not knobs:
+        return {}
+    return dict(knobs)
 
 
 def store_persona_story(persona: str, story: str, query: str = "", session_id: str = "audible-on-demand",

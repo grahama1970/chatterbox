@@ -586,7 +586,19 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:
                 print(f"FAIL turn {turn+1}: persona memory recall failed for {target}: {e}", flush=True)
                 rc = 2; break
-            delivery = pm.delivery_for(target, memories)
+            # Mood (item: /persona/mood) is the voice's floor: the persona's accumulated state sets tone/intensity,
+            # and a delivery:* memory tag still wins where it names the same knob. A mood read failure is an ANNOUNCED
+            # degradation (WARN + receipt field), never a silent neutral.
+            mood_state, mood_error = None, None
+            try:
+                mood_state = pm.mood(target)
+            except Exception as e:
+                mood_error = f"{type(e).__name__}: {e}"
+                print(f"WARN turn {turn+1}: persona mood unavailable for {target}: {mood_error}", flush=True)
+            delivery = pm.delivery_for(target, memories, mood_state=mood_state)
+            if delivery:
+                print(f"  delivery for {target}: {json.dumps(delivery)} (mood {mood_state.get('mood') if mood_state else 'unavailable'})",
+                      flush=True)
             if memories:
                 print(f"  persona memories recalled for {target}: {len(memories)}", flush=True)
             answer, err = ask_agent(target, build_context(history, args.budget, memories=memories, delivery=delivery))
@@ -677,7 +689,10 @@ def main(argv: list[str] | None = None) -> int:
                 "diarization_margin": round(float(d.get("margin") or 0.0), 3),
                 "incoming_sha256": hashlib.sha256(str(incoming).encode()).hexdigest(),
                 "utterance_sha256": hashlib.sha256(str(spoken).encode()).hexdigest(),
-                "heard_sha256": hashlib.sha256(str(transcript).encode()).hexdigest()})
+                "heard_sha256": hashlib.sha256(str(transcript).encode()).hexdigest(),
+                "mood": ({"label": mood_state.get("mood"), "valence": mood_state.get("valence"),
+                          "arousal": mood_state.get("arousal")} if mood_state else {"unavailable": mood_error}),
+                "delivery": delivery})
             # The heard line enters the context with its OBSERVED speaker label, never the expected partner's.
             history.append((observed or "unknown", transcript))
             observed_prev = observed
